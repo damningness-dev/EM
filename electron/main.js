@@ -31,8 +31,13 @@ app.isQuitting = false;
 // 단일 인스턴스 보장 — 두 번 실행 시 기존 창을 띄운다 (트레이 상주와 함께 필요).
 // 단, 업데이트 적용 재실행(--apply-update) 중에는 락 경쟁을 피하기 위해 건너뛴다.
 const _applyingUpdate = !isDev && process.argv.some(a => a.startsWith('--apply-update='));
+// 두 번째로 실행된 프로세스(트레이에 이미 떠 있는데 아이콘을 또 누른 경우)는 아무것도 하지 않고 끝나야 한다.
+// 예전에는 이 프로세스도 시작 처리(받아 둔 업데이트 적용)를 하다가, 실행 중인 앱이 잠근 파일을 덮어쓰지 못하고
+// 받아 둔 업데이트 파일만 지워 버려 "업데이트 파일이 없습니다" 오류가 계속 나는 원인이 됐다.
+let _isPrimaryInstance = true;
 if (!_applyingUpdate) {
   if (!app.requestSingleInstanceLock()) {
+    _isPrimaryInstance = false;
     app.quit();
   } else {
     app.on('second-instance', () => {
@@ -70,6 +75,14 @@ function getUpdatePath() {
 // 받아서 체크섬까지 확인한 업데이트의 버전·체크섬 — 다음 실행 때 자동 적용 여부 판단용
 function getUpdateMetaPath() {
   return getUpdatePath() + '.json';
+}
+
+// 업데이트 적용(파일 덮어쓰기)에 실패한 기록 — 다음 실행 때 화면에 이유를 알려 주고 지운다
+function applyFailPath() { return path.join(app.getPath('userData'), 'update-apply-failed.json'); }
+function reportApplyFailureLater() {
+  let info = null;
+  try { info = JSON.parse(fs.readFileSync(applyFailPath(), 'utf-8')); fs.unlinkSync(applyFailPath()); } catch { return; }
+  setTimeout(() => sendStatus({ type: 'error', message: `지난번 업데이트를 적용하지 못했습니다(${info?.error || '알 수 없는 오류'}). 트레이 아이콘에서 '종료'로 앱을 완전히 끈 뒤 다시 실행해 주세요.` }), 8000);
 }
 
 // 숫자 버전(1.0.365) 비교: a가 b보다 새것이면 true
@@ -235,8 +248,8 @@ async function checkForUpdate({ manual = false } = {}) {
     checkFailStreak = 0;
     if (meta.version === app.getVersion()) {
       sendStatus({ type: 'latest' });
-    } else if (downloadedVersion === meta.version) {
-      // 이미 받아서 체크섬까지 확인해 둔 버전 — '지금 재시작' 안내 유지
+    } else if (downloadedVersion === meta.version && fs.existsSync(getUpdatePath())) {
+      // 이미 받아서 체크섬까지 확인해 둔 버전 — '지금 재시작' 안내 유지(파일이 사라졌으면 아래에서 다시 받는다)
       sendStatus({ type: 'downloaded', version: meta.version });
     } else {
       // 새 버전이 있다고 먼저 알리고 사용자가 "다운로드"를 누르길 기다리는
@@ -272,6 +285,7 @@ const DOWNLOAD_RETRIES = 3;
 async function downloadUpdate() {
   if (downloadingUpdate) return; // 이미 받는 중이면 중복 다운로드로 같은 파일을 덮어쓰지 않음
   const dest = getUpdatePath();
+  const part = dest + '.part';
   downloadingUpdate = true;
   let lastErr = null;
   try {
@@ -281,17 +295,20 @@ async function downloadUpdate() {
         // 간격으로 이어질 때(예: 커밋 두 개를 연달아 푸시) 도중에 바뀌면, meta는
         // 예전 것을 쓰고 asar만 새로 받아 체크섬이 계속 어긋나는 문제를 막는다.
         const meta = await fetchJSON(metaUrl());
-        const sha256 = await downloadAsar(asarUrl(), dest);
+        // 임시 파일(.part)로 받고 체크섬이 맞을 때만 제자리로 옮긴다 — 받다가 실패해도 이미 받아 둔 정상 파일은 그대로 남는다
+        const sha256 = await downloadAsar(asarUrl(), part);
         if (meta.sha256 && sha256 !== meta.sha256) {
           throw new Error(`파일 검증 실패 (체크섬 불일치)${attempt < DOWNLOAD_RETRIES ? ` — 재시도 중 (${attempt}/${DOWNLOAD_RETRIES})` : ''}`);
         }
+        try { fs.unlinkSync(dest); } catch { /* 없으면 그만 */ }
+        fs.renameSync(part, dest);
         downloadedVersion = meta.version;
         try { fs.writeFileSync(getUpdateMetaPath(), JSON.stringify({ version: meta.version, sha256 })); } catch { /* 무시 */ }
         sendStatus({ type: 'downloaded', version: meta.version });
         return;
       } catch (err) {
         lastErr = err;
-        try { fs.unlinkSync(dest); } catch {}
+        try { fs.unlinkSync(part); } catch {}
         if (attempt < DOWNLOAD_RETRIES) {
           sendStatus({ type: 'checking' }); // 재시도 중임을 알림(스피너 유지)
           await new Promise(r => setTimeout(r, 1500 * attempt));
@@ -300,7 +317,8 @@ async function downloadUpdate() {
     }
     throw lastErr;
   } catch (err) {
-    try { fs.unlinkSync(dest); } catch {}
+    try { fs.unlinkSync(part); } catch {}
+    if (!fs.existsSync(dest)) downloadedVersion = null; // 받아 둔 파일이 없으면 '받아 둠' 상태도 지운다
     sendStatus({ type: 'error', message: err.message });
   } finally {
     downloadingUpdate = false;
@@ -324,8 +342,10 @@ async function applyUpdateAndRestart() {
   }
   const updateSrc = getUpdatePath();
   if (!fs.existsSync(updateSrc)) {
-    sendStatus({ type: 'error', message: '업데이트 파일이 없습니다. 다시 다운로드해 주세요.' });
-    return;
+    // 받아 둔 파일이 없어졌으면 오류로 멈추지 말고 바로 다시 받는다(받으면 '지금 재시작'이 다시 뜬다)
+    downloadedVersion = null;
+    await downloadUpdate();
+    if (!downloadedVersion || !fs.existsSync(updateSrc)) return; // 실패 시 오류 상태가 이미 전달됨
   }
   // Relaunch with --apply-update arg; the new instance applies the update before showing any UI.
   // This avoids the Windows Job Object problem (spawned scripts get killed with the parent).
@@ -1802,18 +1822,22 @@ if (applyUpdateArg) {
     const updateSrc = applyUpdateArg.slice('--apply-update='.length);
     const asarDest = path.join(process.resourcesPath, 'app.asar');
     let applied = false;
+    let lastCopyErr = null;
 
     for (let i = 0; i < 20 && !applied; i++) {
       try {
         fs.copyFileSync(updateSrc, asarDest);
         applied = true;
-      } catch {
+      } catch (e) {
+        lastCopyErr = e;
         // app.asar may still be locked by the previous instance; wait and retry
         await new Promise(r => setTimeout(r, 1500));
       }
     }
 
     try { fs.unlinkSync(updateSrc); } catch {}
+    // 적용하지 못했으면 다음 실행 때 이유를 알려 준다(파일 잠김·권한 등)
+    if (!applied) { try { fs.writeFileSync(applyFailPath(), JSON.stringify({ at: new Date().toISOString(), error: String(lastCopyErr?.code || lastCopyErr?.message || lastCopyErr || '') })); } catch { /* 무시 */ } }
 
     // Relaunch without the --apply-update arg
     const cleanArgs = process.argv.slice(1).filter(a => !a.startsWith('--apply-update='));
@@ -1824,7 +1848,9 @@ if (applyUpdateArg) {
 } else {
   // Normal startup
   app.whenReady().then(async () => {
+    if (!_isPrimaryInstance) return; // 이미 실행 중인 앱이 있다 — 그 창만 앞으로 띄우고(second-instance) 끝낸다
     if (!isDev && applyStagedUpdateOnLaunch()) return;
+    reportApplyFailureLater();
     migrateLegacyTodosOnce();
     // 이미 공유 설정(Gist ID)이 있는 PC라면, 기본 관리자를 심기 전에 먼저 한 번
     // 받아본다 — 안 그러면 "이미 진짜 관리자 계정이 공유에 있는데 이 PC가
