@@ -1039,9 +1039,10 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
                     ))}
                     {/* 담당 업무 — 업무별 진행상황에서 이 사람이 담당자로 지정된 건(완료 전까지), 완료기한 D-day와 진행 단계 */}
                     {(() => {
-                      const stageOfUp = (u) => ({ '진행중': '조치 중' }[u.progress] || u.progress || '신청');
+                      // 업무별 진행상황의 단계(미완료·진행중·완료) — 예전 단계 이름은 새 단계로 읽는다
+                      const stageOfUp = (u) => ({ '신청': '미완료', '접수': '미완료', '보류': '미완료', '조사 중': '진행중', '조치 중': '진행중' }[u.progress] || (['미완료', '진행중', '완료'].includes(u.progress) ? u.progress : '미완료'));
                       const assignees = (u) => (Array.isArray(u.assignees) ? u.assignees : u.assignee ? [u.assignee] : []);
-                      const UP_CLS = { '신청': 'bg-gray-100 text-gray-600', '접수': 'bg-sky-100 text-sky-700', '조사 중': 'bg-indigo-100 text-indigo-700', '조치 중': 'bg-amber-100 text-amber-700', '보류': 'bg-red-100 text-red-700' };
+                      const UP_CLS = { '미완료': 'bg-gray-100 text-gray-600', '진행중': 'bg-blue-100 text-blue-700' };
                       const mine = ups.filter(u => assignees(u).includes(who) && stageOfUp(u) !== '완료')
                         .sort((p, q) => String(p.due_date || '9999').localeCompare(String(q.due_date || '9999')) || String(p.title || '').localeCompare(String(q.title || '')));
                       return (
@@ -1051,7 +1052,7 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
                             {mine.map(u => { const dl = u.due_date ? dueLabel(u.due_date, 'todo') : null; return (
                               <div key={u.id} onClick={() => onOpenPage?.('usagepoints')} title="누르면 업무별 진행상황으로 이동합니다"
                                 className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 flex items-center gap-1.5 cursor-pointer hover:bg-indigo-50 select-none">
-                                <span className={`shrink-0 text-[10px] leading-none font-bold px-1.5 py-1 rounded-full ${UP_CLS[stageOfUp(u)] || UP_CLS['신청']}`}>{stageOfUp(u)}</span>
+                                <span className={`shrink-0 text-[10px] leading-none font-bold px-1.5 py-1 rounded-full ${UP_CLS[stageOfUp(u)] || UP_CLS['미완료']}`}>{stageOfUp(u)}</span>
                                 <span className="min-w-0 flex-1 text-sm font-medium text-gray-800 break-words">{u.title || '(제목 없음)'}</span>
                                 {dl && <span className={`shrink-0 text-[11px] leading-none font-bold px-1.5 py-1 rounded border ${dl.cls}`} title={`완료기한 ${u.due_date}`}>{dl.text}</span>}
                               </div>

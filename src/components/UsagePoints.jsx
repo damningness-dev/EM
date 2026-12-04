@@ -11,31 +11,18 @@ const isElectron = typeof window !== 'undefined' && !!window.electronAPI;
 
 const MAJOR_CATEGORIES = ['공조', '가스', '용수', '기타'];
 const DEFAULT_CATEGORIES = { '공조': [], '가스': [], '용수': [], '기타': [] };
-// 신청 → 접수 → 조사 중 → 조치 중 → 완료/보류 순서로 진행된다. 신청·접수는
-// 관리자가 직접 다음 단계로 넘기고(버튼 클릭), 조사 중·조치 중은 관련 정보가
-// 채워지면 자동으로 넘어간다(아래 handleSave·appendProgressLog·saveActionTaken
-// 참고) — 완료·보류는 조치가 끝난 뒤 관리자가 직접 고른다.
-const PROGRESS_OPTIONS = ['신청', '접수', '조사 중', '조치 중', '완료', '보류'];
-// 예전에 저장된 값(진행중)은 새 단계로 바꿔 읽는다 — 저장된 데이터를 손대지
-// 않고도 화면·필터·색상이 새 구성으로 일관되게 동작하게 하기 위함.
-const LEGACY_PROGRESS = { '진행중': '조치 중' };
+// 진행상황은 세 가지만 쓴다(예전 신청·접수·조사 중·조치 중·보류 단계는 없앴다).
+const PROGRESS_OPTIONS = ['미완료', '진행중', '완료'];
+// 예전 단계로 저장된 값은 새 단계로 읽는다(저장된 값을 고쳐 쓰지는 않는다)
+const LEGACY_PROGRESS = { '신청': '미완료', '접수': '미완료', '보류': '미완료', '조사 중': '진행중', '조치 중': '진행중' };
 function progressOf(item) {
   const v = item?.progress || '';
-  return LEGACY_PROGRESS[v] || v || PROGRESS_OPTIONS[0];
+  return LEGACY_PROGRESS[v] || (PROGRESS_OPTIONS.includes(v) ? v : PROGRESS_OPTIONS[0]);
 }
 // PDF 출력용 진행상황 배지 색(배경, 글자) — 화면 배지와 같은 색 계열
-const PRINT_PROGRESS_COLOR = {
-  '신청': ['#f3f4f6', '#4b5563'], '접수': ['#e0f2fe', '#0369a1'], '조사 중': ['#e0e7ff', '#4338ca'],
-  '조치 중': ['#fef3c7', '#b45309'], '완료': ['#d1fae5', '#047857'], '보류': ['#fee2e2', '#b91c1c'],
-};
-const PROGRESS_COLOR = {
-  '신청': 'bg-gray-100 text-gray-600',
-  '접수': 'bg-sky-100 text-sky-700',
-  '조사 중': 'bg-indigo-100 text-indigo-700',
-  '조치 중': 'bg-amber-100 text-amber-700',
-  '완료': 'bg-emerald-100 text-emerald-700',
-  '보류': 'bg-red-100 text-red-700',
-};
+// PDF 출력용 진행상황 배지 색(배경, 글자) — 화면 배지와 같은 색 계열
+const PRINT_PROGRESS_COLOR = { '미완료': ['#f3f4f6', '#4b5563'], '진행중': ['#dbeafe', '#1d4ed8'], '완료': ['#d1fae5', '#047857'] };
+const PROGRESS_COLOR = { '미완료': 'bg-gray-100 text-gray-600', '진행중': 'bg-blue-100 text-blue-700', '완료': 'bg-emerald-100 text-emerald-700' };
 
 // 목록 표 열 너비 — 헤더 사이 구분선을 드래그해 조절할 수 있다(교정관리와 같은 방식).
 // 화살표(펼치기)는 No.와 한 열로 합쳐져 있고, 진행상황은 No. 바로 다음(제목·대분류 앞)에 온다.
@@ -216,6 +203,7 @@ export default function UsagePoints({ adminUnlocked, currentMember, addFor }) {
   const hc = k => (colVisible(k) ? '' : 'hidden'); // 숨기는 열의 머리글·칸에 붙이는 클래스
   const colCount = UP_COL_KEYS.filter(colVisible).length;
   const [assigneeDropdownId, setAssigneeDropdownId] = useState(null); // 목록에서 담당자 드롭다운을 연 항목 id
+  const [statusMenuId, setStatusMenuId] = useState(null); // 목록에서 진행상황 선택 메뉴를 연 항목 id
   const [sharingPhotos, setSharingPhotos] = useState(false);
   const [printing, setPrinting] = useState(false);
   const printRef = useRef(null);
@@ -337,6 +325,13 @@ export default function UsagePoints({ adminUnlocked, currentMember, addFor }) {
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [assigneeDropdownId]);
+  // 진행상황 선택 메뉴도 바깥을 누르면 닫는다.
+  useEffect(() => {
+    if (!statusMenuId) return;
+    const onDocClick = e => { if (!e.target.closest('.status-menu')) setStatusMenuId(null); };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [statusMenuId]);
 
   function showNotice(text, isError) {
     setNotice({ text, isError });
@@ -360,8 +355,7 @@ export default function UsagePoints({ adminUnlocked, currentMember, addFor }) {
     } catch { /* 조용히 건너뜀 — 로컬 저장은 이미 성공했으므로 */ }
   }
 
-  // 작성자 본인(접수 상태일 때만) 또는 관리자만 수정·삭제할 수 있다.
-  // 관리자가 신청을 다음 단계로 넘기고 나면 작성자는 더 이상 손댈 수 없다.
+  // 작성자 본인(아직 미완료일 때만) 또는 관리자만 수정·삭제할 수 있다.
   function canManage(item) {
     if (adminUnlocked) return true;
     if (!currentMember) return false;
@@ -555,6 +549,7 @@ export default function UsagePoints({ adminUnlocked, currentMember, addFor }) {
       // 그날 바로 처리하는 경우가 많아, 매번 똑같은 값을 다시 입력하지 않아도 되게.
       const item = {
         ...form,
+        progress: progressOf(form),
         created_at: createdAt,
         created_date: form.created_date || createdAt,
         worker_name: form.worker_name.trim() || form.author_name,
@@ -587,8 +582,16 @@ export default function UsagePoints({ adminUnlocked, currentMember, addFor }) {
     }
   }
 
-  async function quickSetProgress(item, progress) {
-    if (!requireAdmin()) return;
+  // 담당자 본인인지 — 담당자는 자기 업무의 진행상황을 바꿀 수 있다
+  function isAssigneeOf(item) {
+    return !!currentMember && assigneesOf(item).includes(currentMember.username);
+  }
+  const canSetProgress = (item) => adminUnlocked || canManage(item) || isAssigneeOf(item);
+  // 목록의 진행상황 배지에서 미완료·진행중·완료 중 하나를 골라 바로 바꾼다(순서·필수 입력 없음)
+  async function setProgressValue(item, progress) {
+    setStatusMenuId(null);
+    if (!canSetProgress(item)) { showNotice('관리자 또는 담당자만 진행상황을 바꿀 수 있습니다.', true); return; }
+    if (progressOf(item) === progress) return;
     try {
       const saved = await upsertUsagePoint({ ...item, progress });
       setData(prev => prev.map(d => d.id === item.id ? saved : d));
@@ -599,9 +602,7 @@ export default function UsagePoints({ adminUnlocked, currentMember, addFor }) {
     }
   }
 
-  // 목록에서 담당자·완료기한을 바로 고칠 때 쓴다(수정 팝업을 거치지 않고). 진행상황은
-  // 여기서 자동으로 바뀌지 않는다 — 다음 단계로 넘어가는 건 진행상황 배지를 눌러야만
-  // (advanceProgress) 일어난다.
+  // 목록에서 담당자·완료기한을 바로 고칠 때 쓴다(수정 팝업을 거치지 않고).
   async function quickPatch(item, patch) {
     if (!canManage(item)) { showNotice('수정 권한이 없습니다.', true); return; }
     try {
@@ -611,70 +612,6 @@ export default function UsagePoints({ adminUnlocked, currentMember, addFor }) {
       syncAfterChange();
     } catch (e) {
       showNotice('변경 실패: ' + e.message, true);
-    }
-  }
-
-  // 진행상황 배지를 누르면 다음 단계로 넘어간다(고르는 방식이 아니라 순서대로
-  // 한 단계씩). 각 전환에 필요한 입력이 다 안 돼 있으면 무엇이 빠졌는지 알려주고
-  // 막는다.
-  //   신청 → 접수      : 관리자 확인만 있으면 된다(그대로 유지)
-  //   접수 → 조사 중    : 담당자·완료기한·검토의견 모두 필요
-  //   조사 중 → 조치 중 : 조사내용 기록 + 관리자의 조치사항 지시 모두 필요
-  //   조치 중 → 완료/보류: 갈림길이라 여기서 넘기지 않는다 — 펼치기의 결론 팝업으로 처리
-  async function advanceProgress(item) {
-    if (!requireAdmin()) return;
-    const stage = progressOf(item);
-    if (stage === PROGRESS_OPTIONS[0]) { await quickSetProgress(item, '접수'); return; }
-    if (stage === '접수') {
-      const missing = [];
-      if (assigneesOf(item).length === 0) missing.push('담당자');
-      if (!item.due_date) missing.push('완료기한');
-      if (!String(item.review_note || '').trim()) missing.push('검토의견');
-      if (missing.length) { showNotice(`${missing.join('·')}을(를) 입력해야 조사 중으로 넘어갈 수 있습니다.`, true); return; }
-      await quickSetProgress(item, '조사 중');
-      return;
-    }
-    if (stage === '조사 중') {
-      const hasInvestigation = (Array.isArray(item.progress_logs) && item.progress_logs.length > 0) || !!item.progress_note;
-      const hasAction = !!String(item.action_taken || '').trim();
-      const missing = [];
-      if (!hasInvestigation) missing.push('조사내용');
-      if (!hasAction) missing.push('조치사항 지시');
-      if (missing.length) { showNotice(`${missing.join('·')}을(를) 입력해야 조치 중으로 넘어갈 수 있습니다.`, true); return; }
-      await quickSetProgress(item, '조치 중');
-    }
-  }
-
-  // 진행상황은 덮어쓰지 않고 한 줄씩 덧붙인다 — 누가 언제 무엇을 적었는지 남기기 위함.
-  // 조사내역은 담당자 본인이 직접 남길 수 있어야 하므로 관리자로만 제한하지 않는다.
-  function isAssigneeOf(item) {
-    return !!currentMember && assigneesOf(item).includes(currentMember.username);
-  }
-
-  async function appendProgressLog(item, text) {
-    if (!adminUnlocked && !isAssigneeOf(item)) { showNotice('담당자 또는 관리자만 작성할 수 있습니다.', true); return; }
-    const stage = progressOf(item);
-    if (!['조사 중', '보류'].includes(stage)) { showNotice('조사 중 단계에서만 조사내용을 기록할 수 있습니다.', true); return; }
-    const body = String(text || '').trim();
-    if (!body) return;
-    const now = new Date();
-    const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} `
-      + `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    const entry = {
-      id: `${now.getTime()}_${Math.random().toString(36).slice(2, 8)}`,
-      text: body,
-      author: currentMember?.username || '',
-      at: stamp,
-    };
-    const logs = [...(Array.isArray(item.progress_logs) ? item.progress_logs : []), entry];
-    try {
-      const saved = await upsertUsagePoint({ ...item, progress_logs: logs });
-      setData(prev => prev.map(d => d.id === item.id ? saved : d));
-      window.electronAPI?.notifyDataChanged?.();
-      syncAfterChange();
-      showNotice('조사내용이 기록되었습니다.');
-    } catch (e) {
-      showNotice('저장 실패: ' + e.message, true);
     }
   }
 
@@ -833,39 +770,6 @@ export default function UsagePoints({ adminUnlocked, currentMember, addFor }) {
     }
   }
 
-  // 완료 처리된 건의 조치사항 — 무엇을 해서 마무리했는지 적는 칸.
-  // 조치사항은 조치 중 단계에서만 쓴다(조사내용 기록은 반대로 조치 중이 되면
-  // 잠긴다) — 조사 중 ➜ 조치 중은 관리자가 목록의 단계 선택으로 직접 넘긴다.
-  async function saveActionTaken(item, action_taken) {
-    if (!requireAdmin()) return;
-    const stage = progressOf(item);
-    if (stage !== '조치 중') { showNotice('조치 중 단계에서만 조치사항을 작성할 수 있습니다.', true); return; }
-    try {
-      const saved = await upsertUsagePoint({ ...item, action_taken });
-      setData(prev => prev.map(d => d.id === item.id ? saved : d));
-      window.electronAPI?.notifyDataChanged?.();
-      syncAfterChange();
-      showNotice('조치사항이 저장되었습니다.');
-    } catch (e) {
-      showNotice('저장 실패: ' + e.message, true);
-    }
-  }
-
-  // 조치사항까지 다 쓴 뒤, 관리자가 결론을 남기며 완료 또는 보류로 확정한다.
-  async function finalizeProgress(item, finalStage, conclusion) {
-    if (!requireAdmin()) return;
-    if (progressOf(item) !== '조치 중') { showNotice('조치 중 단계에서만 완료·보류로 처리할 수 있습니다.', true); return; }
-    try {
-      const saved = await upsertUsagePoint({ ...item, progress: finalStage, conclusion: String(conclusion || '').trim() });
-      setData(prev => prev.map(d => d.id === item.id ? saved : d));
-      window.electronAPI?.notifyDataChanged?.();
-      syncAfterChange();
-      showNotice(finalStage === '완료' ? '완료 처리되었습니다.' : '보류 처리되었습니다.');
-    } catch (e) {
-      showNotice('저장 실패: ' + e.message, true);
-    }
-  }
-
   function openCatManager() {
     if (!requireAdmin()) return;
     setCatDraft(JSON.parse(JSON.stringify(categories || DEFAULT_CATEGORIES)));
@@ -937,7 +841,7 @@ export default function UsagePoints({ adminUnlocked, currentMember, addFor }) {
           {/* 업무 1건 = 카드 1장(세로 A4). 사진은 한 줄에 2장씩 크게 — 출력할 때 handlePrintPdf가
               data-* 정보로 원본 사진을 불러와 미리보기(썸네일) 대신 넣는다. */}
           {sorted.map((u, i) => {
-            const [pbg, pfg] = PRINT_PROGRESS_COLOR[progressOf(u)] || PRINT_PROGRESS_COLOR['신청'];
+            const [pbg, pfg] = PRINT_PROGRESS_COLOR[progressOf(u)] || PRINT_PROGRESS_COLOR['미완료'];
             const photos = photosOf(u).filter(p => p.thumb);
             return (
               <div key={u.id} className="up-card">
@@ -978,13 +882,14 @@ export default function UsagePoints({ adminUnlocked, currentMember, addFor }) {
 
       <div className="flex items-center gap-1.5 flex-wrap">
         <span className="text-xs text-gray-400 mr-1">상태</span>
-        {[['all', '전체'], ['open', '미완료'], ...PROGRESS_OPTIONS.map(p => [p, p])].map(([v, label]) => {
+        {[['all', '전체'], ['open', '완료 제외'], ...PROGRESS_OPTIONS.map(p => [p, p])].map(([v, label]) => {
           const count = v === 'all' ? data.length
             : v === 'open' ? data.filter(u => progressOf(u) !== '완료').length
             : data.filter(u => progressOf(u) === v).length;
           const activeCls = v === '완료' ? 'bg-emerald-600 text-white border-emerald-600'
             : v === 'open' ? 'bg-amber-500 text-white border-amber-500'
-            : v === '보류' ? 'bg-red-500 text-white border-red-500'
+            : v === '진행중' ? 'bg-blue-600 text-white border-blue-600'
+            : v === '미완료' ? 'bg-gray-600 text-white border-gray-600'
             : 'bg-blue-600 text-white border-blue-600';
           return (
             <button key={v} onClick={() => setDoneFilter(v)}
@@ -1104,30 +1009,42 @@ export default function UsagePoints({ adminUnlocked, currentMember, addFor }) {
           <tbody className="divide-y divide-gray-50">
             {sorted.map((item, idx) => {
               const editable = canManage(item);
-              // 담당자·완료기한은 접수 후부터 설정할 수 있다(신청 단계에서는 아직 배정 전).
-              const canAssign = editable && progressOf(item) !== PROGRESS_OPTIONS[0];
+              // 담당자·완료기한은 진행상황과 관계없이 언제든 정할 수 있다
+              const canAssign = editable;
+              const hasLegacy = hasLegacyRecords(item);
               const isExp = expanded.has(item.id);
               return (
                 <FragmentRow key={item.id}>
                   <tr className="hover:bg-gray-50">
                     <td className={`px-2 py-2 text-center text-gray-500 text-xs whitespace-nowrap ${hc('no')}`}>
-                      <button onClick={() => toggleExpand(item.id)} className={`inline-block mr-1 text-[10px] transition-transform ${isExp ? 'rotate-90 text-blue-500' : 'text-gray-300'}`} title="진행상황 메모">▶</button>
+                      {hasLegacy ? (
+                        <button onClick={() => toggleExpand(item.id)} className={`inline-block mr-1 text-[10px] transition-transform ${isExp ? 'rotate-90 text-blue-500' : 'text-gray-300'}`} title="이전 기록(조사내용·조치사항·결론) 보기">▶</button>
+                      ) : <span className="inline-block mr-1 w-[10px]" />}
                       <span className="text-gray-400">{idx + 1}</span>
                     </td>
                     <td className={`px-3 py-2 text-center ${hc('progress')}`}>
                       {(() => {
                         const stage = progressOf(item);
-                        // 진행상황은 고르는 게 아니라 눌러서 다음 단계로 넘어가는 방식이다.
-                        // 조치 중부터는 완료/보류 갈림길이라 여기서 넘기지 않고, 펼치기의
-                        // 결론 팝업으로 처리한다(그래서 배지만 보이고 눌러도 반응 없음).
-                        const clickable = adminUnlocked && (stage === PROGRESS_OPTIONS[0] || stage === '접수' || stage === '조사 중');
                         const cls = `text-xs rounded-full px-2.5 py-1 font-medium text-center inline-block ${PROGRESS_COLOR[stage] || PROGRESS_COLOR[PROGRESS_OPTIONS[0]]}`;
-                        if (!clickable) return <span className={cls}>{stage}</span>;
+                        if (!canSetProgress(item)) return <span className={cls}>{stage}</span>;
+                        // 배지를 누르면 미완료·진행중·완료 중에서 골라 바로 바꾼다
                         return (
-                          <button onClick={() => advanceProgress(item)} className={`${cls} hover:brightness-95 cursor-pointer`}
-                            title="눌러서 다음 단계로 넘어갑니다">
-                            {stage}
-                          </button>
+                          <div className="relative inline-block status-menu">
+                            <button onClick={() => setStatusMenuId(id => (id === item.id ? null : item.id))} className={`${cls} hover:brightness-95 cursor-pointer`} title="눌러서 진행상황을 고릅니다">
+                              {stage} ▾
+                            </button>
+                            {statusMenuId === item.id && (
+                              <div className="absolute z-30 top-full left-1/2 -translate-x-1/2 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg p-1 w-28 text-left">
+                                {PROGRESS_OPTIONS.map(p => (
+                                  <button key={p} type="button" onClick={() => setProgressValue(item, p)}
+                                    className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-gray-50 ${p === stage ? 'bg-gray-50' : ''}`}>
+                                    <span className={`rounded-full px-2 py-0.5 font-medium ${PROGRESS_COLOR[p]}`}>{p}</span>
+                                    {p === stage && <span className="ml-auto text-blue-600">✓</span>}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
                         );
                       })()}
                     </td>
@@ -1222,14 +1139,10 @@ export default function UsagePoints({ adminUnlocked, currentMember, addFor }) {
                       )}
                     </td>
                   </tr>
-                  {isExp && (
+                  {isExp && hasLegacy && (
                     <tr>
                       <td colSpan={colCount} className="p-0 bg-gray-50/60">
-                        <ProgressNotePanel item={item} adminUnlocked={adminUnlocked} currentMember={currentMember}
-                          isAssignee={isAssigneeOf(item)}
-                          onAppend={text => appendProgressLog(item, text)}
-                          onSaveAction={text => saveActionTaken(item, text)}
-                          onFinalize={(stage, conclusion) => finalizeProgress(item, stage, conclusion)} />
+                        <LegacyRecords item={item} className="px-8 py-3" />
                       </td>
                     </tr>
                   )}
@@ -1251,7 +1164,7 @@ export default function UsagePoints({ adminUnlocked, currentMember, addFor }) {
         // 이 아니라 "사용점 상세보기"로 보여준다(viewItem=읽기 전용과는 별개 개념 —
         // viewItem은 "이 사람이 이 항목을 관리할 권한이 아예 없음", contentLocked는
         // "권한은 있어도 접수 이후라 원본 내용만은 못 고침").
-        const contentLocked = !!editingId && progressOf(form) !== PROGRESS_OPTIONS[0];
+        const contentLocked = false; // 예전에는 접수 이후 원래 내용을 잠갔지만 단계를 없애면서 잠그지 않는다
         return (
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-xl shadow-xl w-full max-w-lg p-6 space-y-4 max-h-[90vh] overflow-y-auto">
@@ -1372,65 +1285,52 @@ export default function UsagePoints({ adminUnlocked, currentMember, addFor }) {
             </div>
             </fieldset>
 
-            {/* 담당자 배정 — 신청 단계에서는 아직 배정 전이라 숨기고, 접수로 넘어간
-                뒤부터(그 이후 단계 포함) 보여준다. 담당자·완료기한·검토의견을 모두
-                채운 뒤 목록의 진행상황 배지를 눌러야 조사 중으로 넘어간다(자동 전환 아님). */}
-            {progressOf(form) !== PROGRESS_OPTIONS[0] && (
-              <div className="border-t border-gray-100 pt-3">
-                <p className="text-xs font-semibold text-gray-500 mb-2">👤 담당자 배정</p>
-                <div>
-                  <label className="text-xs text-gray-500">담당자 (여러 명 선택 가능)</label>
-                  <div className="flex flex-wrap gap-x-3 gap-y-1.5 mt-1 border rounded px-2 py-1.5">
-                    {memberNames.length === 0 ? (
-                      <span className="text-xs text-gray-300">등록된 계정이 없습니다.</span>
-                    ) : memberNames.map(name => (
-                      <label key={name} className="flex items-center gap-1 text-xs text-gray-600 cursor-pointer select-none">
-                        <input type="checkbox" checked={form.assignees.includes(name)}
-                          disabled={!!viewItem}
-                          onChange={() => setForm(f => ({
-                            ...f,
-                            assignees: f.assignees.includes(name) ? f.assignees.filter(n => n !== name) : [...f.assignees, name],
-                          }))} />
-                        {name}
-                      </label>
-                    ))}
-                  </div>
-                </div>
-                <div className="mt-3">
-                  <label className="text-xs text-gray-500">완료기한</label>
-                  <input type="date" className="w-full border rounded px-2 py-1.5 text-sm mt-0.5" value={form.due_date || ''}
+            {/* 진행상황·담당자·완료기한 — 이것만 정한다(예전의 검토의견·조사내용·조치사항·결론은 없앴다) */}
+            <div className="border-t border-gray-100 pt-3">
+              <p className="text-xs font-semibold text-gray-500 mb-2">📋 진행상황</p>
+              <div className="flex gap-2 mb-3">
+                {PROGRESS_OPTIONS.map(p => {
+                  const on = progressOf(form) === p;
+                  const onCls = p === '완료' ? 'bg-emerald-600 text-white border-emerald-600' : p === '진행중' ? 'bg-blue-600 text-white border-blue-600' : 'bg-gray-600 text-white border-gray-600';
+                  return (
+                    <button key={p} type="button" disabled={!!viewItem} onClick={() => setForm(f => ({ ...f, progress: p }))}
+                      className={`flex-1 py-2 rounded-lg border text-sm ${on ? `${onCls} font-semibold` : 'border-gray-200 text-gray-500 bg-white hover:bg-gray-50'} disabled:cursor-default`}>{p}</button>
+                  );
+                })}
+              </div>
+              <label className="text-xs text-gray-500">담당자 (여러 명 선택 가능)</label>
+              <div className="flex flex-wrap gap-x-3 gap-y-1.5 mt-1 border rounded px-2 py-1.5">
+                {memberNames.length === 0 ? (
+                  <span className="text-xs text-gray-300">등록된 계정이 없습니다.</span>
+                ) : memberNames.map(name => (
+                  <label key={name} className="flex items-center gap-1 text-xs text-gray-600 cursor-pointer select-none">
+                    <input type="checkbox" checked={form.assignees.includes(name)}
+                      disabled={!!viewItem}
+                      onChange={() => setForm(f => ({
+                        ...f,
+                        assignees: f.assignees.includes(name) ? f.assignees.filter(n => n !== name) : [...f.assignees, name],
+                      }))} />
+                    {name}
+                  </label>
+                ))}
+              </div>
+              <div className="mt-3">
+                <label className="text-xs text-gray-500">완료기한</label>
+                <div className="flex items-center gap-2 mt-0.5">
+                  <input type="date" className="flex-1 border rounded px-2 py-1.5 text-sm" value={form.due_date || ''}
                     disabled={!!viewItem}
                     onChange={e => setForm(f => ({ ...f, due_date: e.target.value }))} />
+                  {form.due_date && (() => { const d = dDayInfo(form.due_date); return d ? <span className={`text-xs font-semibold ${d.color}`}>{d.text}</span> : null; })()}
                 </div>
-                <div className="mt-3">
-                  <label className="text-xs text-gray-500">검토의견</label>
-                  <textarea className="w-full border rounded px-2 py-1.5 text-sm mt-0.5" rows={2} value={form.review_note || ''}
-                    disabled={!!viewItem}
-                    onChange={e => setForm(f => ({ ...f, review_note: e.target.value }))} placeholder="접수 검토 의견을 입력하세요" />
-                </div>
-                {progressOf(form) === '접수' && (
-                  <p className="text-[11px] text-gray-400 mt-1.5">담당자(1명 이상)·완료기한·검토의견을 모두 입력하고 저장한 뒤, 목록의 진행상황 배지를 누르면 조사 중으로 넘어갑니다.</p>
-                )}
+              </div>
+            </div>
+
+            {/* 예전 단계에서 써 둔 기록(조사내용·조치사항·결론·검토의견) — 있으면 읽기 전용으로 보여준다 */}
+            {editingId && hasLegacyRecords(data.find(d => d.id === editingId) || form) && (
+              <div className="border-t border-gray-100 pt-3">
+                <LegacyRecords item={data.find(d => d.id === editingId) || form} />
               </div>
             )}
-
-            {/* 진행상황·조치사항 — 목록의 펼치기 화살표와 같은 내용을 팝업 하단에도
-                보여준다. 목록 칸이 좁아 다 안 보이던 것을 여기서 전부 확인할 수 있다.
-                위 "담당자 배정" 헤더와 왼쪽선을 맞추기 위해, ProgressNotePanel 자체의
-                가로 여백을 빼고(className="py-3") 이 바깥 div의 pt-3만으로 들여쓰기를
-                맞춘다 — 예전에는 패널 안쪽에 별도 px-8이 있어 오른쪽으로 더 밀려 있었다. */}
-            {editingId && (() => {
-              const currentItem = data.find(d => d.id === editingId) || form;
-              return (
-                <div className="border-t border-gray-100 pt-3">
-                  <ProgressNotePanel item={currentItem} adminUnlocked={adminUnlocked} currentMember={currentMember}
-                    isAssignee={isAssigneeOf(currentItem)} className="py-3"
-                    onAppend={text => appendProgressLog(currentItem, text)}
-                    onSaveAction={text => saveActionTaken(currentItem, text)}
-                    onFinalize={(stage, conclusion) => finalizeProgress(currentItem, stage, conclusion)} />
-                </div>
-              );
-            })()}
 
             <div className="flex gap-2 pt-2">
               {viewItem ? (
@@ -1615,193 +1515,43 @@ function AttachThumb({ p, onClick, className = '' }) {
   );
 }
 
-// 진행상황은 고쳐 쓰는 메모가 아니라 기록(로그)이다. 저장할 때마다 내용·작성자·
-// 시각이 아래에 한 줄씩 쌓이고, 지난 기록은 고치거나 지울 수 없다.
-// 예전 방식(progress_note 한 칸에 덮어쓰기)으로 저장된 내용은 맨 위에 함께 보여준다.
-function ProgressNotePanel({ item, adminUnlocked, currentMember, isAssignee, onAppend, onSaveAction, onFinalize, className = 'px-8 py-3' }) {
-  const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [action, setAction] = useState(item.action_taken || '');
-  const [actionBusy, setActionBusy] = useState(false);
-  const [finalizeModal, setFinalizeModal] = useState(null); // '완료' | '보류' | null
-  const [conclusion, setConclusion] = useState('');
-  const [finalizeBusy, setFinalizeBusy] = useState(false);
+// 예전 단계(조사 중·조치 중 등)에서 써 둔 기록이 있는지
+function hasLegacyRecords(item) {
+  return !!item && ((Array.isArray(item.progress_logs) && item.progress_logs.length > 0) || !!item.progress_note
+    || !!String(item.action_taken || '').trim() || !!String(item.conclusion || '').trim() || !!String(item.review_note || '').trim());
+}
+// 이전 기록 — 단계를 없애기 전에 써 둔 검토의견·조사내용·조치사항·결론. 지우지 않고 읽기 전용으로만 보여준다.
+function LegacyRecords({ item, className = '' }) {
   const logs = Array.isArray(item.progress_logs) ? item.progress_logs : [];
-  // 단계에 따라 어느 칸을 여는지 정한다 — 신청 ➜ 접수 ➜ 조사 중 ➜ 조치 중 ➜ 완료/보류.
-  //  신청·접수     : 아직 배정 전이라 둘 다 잠김
-  //  조사 중       : 담당자(or 관리자)가 조사내용을 기록하고, 관리자가 조치사항(지시)을
-  //                  쓴다 — 둘 다 채워져야 목록에서 조치 중으로 넘어갈 수 있다
-  //  조치 중       : 조사내용 기록은 잠기고, 조치사항은 계속 다듬을 수 있다. 저장되면
-  //                  그 아래 완료/보류 버튼이 나타나고, 눌러 결론을 적으면 확정된다
-  //  보류          : 조사 중으로 되돌아간 것처럼 조사내용은 계속 기록할 수 있다
-  //  완료          : 모두 잠기고 남은 내역만 보인다
-  const stage = progressOf(item);
-  const isDone = stage === '완료';
-  const isActing = stage === '조치 중';
-  const isInvestigating = stage === '조사 중';
-  const isHold = stage === '보류';
-  const canWrite = (isInvestigating || isHold) && (adminUnlocked || isAssignee); // 조사내용 기록 입력
-  const canWriteAction = adminUnlocked && (isInvestigating || isActing);         // 조치사항 입력
-  // 조치사항은 조사 중부터 보이고(조치 중으로 넘어가기 위한 지시를 미리 써야 하므로),
-  // 한 번 작성한 내용은 이후 단계에서도 계속 보인다.
-  const showAction = isInvestigating || isActing || isDone || isHold || !!item.action_taken;
-  const canFinalize = adminUnlocked && isActing && !!String(item.action_taken || '').trim();
-
-  // 목록이 동기화로 갱신되면 조치사항 입력칸도 최신 값을 따라간다.
-  useEffect(() => { setAction(item.action_taken || ''); }, [item.action_taken]);
-
-  async function submit() {
-    const body = text.trim();
-    if (!body || busy) return;
-    setBusy(true);
-    try {
-      await onAppend(body);
-      setText('');
-    } finally { setBusy(false); }
-  }
-
-  async function submitFinalize() {
-    if (!conclusion.trim() || finalizeBusy) return;
-    setFinalizeBusy(true);
-    try {
-      await onFinalize(finalizeModal, conclusion);
-      setFinalizeModal(null);
-      setConclusion('');
-    } finally { setFinalizeBusy(false); }
-  }
-
   return (
     <div className={className}>
-      <div className="flex items-center gap-2 mb-2">
-        <span className="text-xs font-semibold text-gray-500">📝 조사내용 기록</span>
-        <span className="text-[11px] text-gray-400">저장할 때마다 아래에 쌓이며, 지난 기록은 수정할 수 없습니다.</span>
-      </div>
-
-      {canWrite && (
-        <div className="flex items-start gap-2 mb-2">
-          <textarea value={text} onChange={e => setText(e.target.value)} rows={2}
-            onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) submit(); }}
-            className="flex-1 border border-gray-200 rounded px-2 py-1.5 text-xs"
-            placeholder="조사내용을 입력하고 저장하세요 (Ctrl+Enter)" />
-          <button disabled={!text.trim() || busy} onClick={submit}
-            className="text-xs px-3 py-1.5 bg-blue-600 text-white rounded font-semibold disabled:opacity-40 shrink-0">
-            {busy ? '저장 중…' : '저장'}
-          </button>
-        </div>
-      )}
-      {(stage === '신청' || stage === '접수') && (
-        <p className="text-[11px] text-gray-400 mb-2">담당자 배정 후 조사 중 단계부터 조사내용을 기록할 수 있습니다.</p>
-      )}
-      {adminUnlocked && isDone && (
-        <p className="text-[11px] text-emerald-600 mb-2">
-          ✓ 완료 처리된 건입니다 — 조사내용·조치사항 모두 더 이상 수정할 수 없고 내역만 남습니다.
-          다시 작성하려면 위 진행상황을 완료가 아닌 단계로 되돌리세요.
-        </p>
-      )}
-      {isInvestigating && (
-        <p className="text-[11px] text-amber-600 mb-2">
-          조사내용과 아래 조치사항(지시)을 모두 작성해야 진행상황 배지를 눌러 조치 중으로 넘어갈 수 있습니다.
-        </p>
-      )}
-      {isActing && (
-        <p className="text-[11px] text-amber-600 mb-2">
-          조치 중 단계입니다 — 조사내용 기록은 잠기고, 조치사항은 계속 다듬을 수 있습니다.
-        </p>
-      )}
-      {!adminUnlocked && isInvestigating && !isAssignee && (
-        <p className="text-[11px] text-gray-400 mb-2">담당자({assigneesOf(item).join(', ') || '—'}) 또는 관리자만 작성할 수 있습니다.</p>
-      )}
-
-      {logs.length === 0 && !item.progress_note ? (
-        <p className="text-xs text-gray-400">아직 작성된 조사내용이 없습니다.</p>
-      ) : (
-        <div className="space-y-1.5">
-          {/* 최신 기록이 위로 오도록 역순 표시 */}
-          {[...logs].reverse().map(l => (
-            <div key={l.id} className="flex items-start gap-2 text-xs">
-              <span className="shrink-0 text-gray-400 tabular-nums w-32">{l.at || ''}</span>
-              <span className="shrink-0 font-medium text-gray-600 w-20 truncate" title={l.author}>{l.author || '—'}</span>
-              <span className="flex-1 text-gray-700 whitespace-pre-wrap break-words">{l.text}</span>
-            </div>
-          ))}
-          {item.progress_note && (
-            <div className="flex items-start gap-2 text-xs pt-1.5 border-t border-gray-100">
-              <span className="shrink-0 text-gray-400 w-32">이전 기록</span>
-              <span className="shrink-0 w-20" />
-              <span className="flex-1 text-gray-500 whitespace-pre-wrap break-words">{item.progress_note}</span>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 조치사항 — 조사 중일 때 관리자가 지시로 미리 작성해야 조치 중으로 넘어갈 수
-          있고, 조치 중에도 계속 다듬을 수 있다. 저장되면 그 아래에 완료/보류 버튼이
-          나타나고, 눌러서 결론을 적으면 그 단계로 확정된다. */}
-      {showAction && (
-      <div className="mt-3 pt-3 border-t border-gray-200">
-        <div className="flex items-center gap-2 mb-1.5">
-          <span className="text-xs font-semibold text-emerald-700">✅ 조치사항</span>
-          <span className="text-[11px] text-gray-400">
-            {isDone ? '완료되어 확정된 내용입니다'
-              : isHold ? '보류 처리되어 확정된 내용입니다'
-              : isActing ? '저장 후 아래에서 완료 또는 보류로 처리하세요'
-              : isInvestigating ? '관리자의 조치사항 지시 — 조사내용과 함께 입력해야 조치 중으로 넘어갈 수 있습니다'
-              : '조사 중 단계부터 작성할 수 있습니다'}
-          </span>
-        </div>
-        {canWriteAction ? (
-          <div className="flex items-start gap-2">
-            <textarea value={action} onChange={e => setAction(e.target.value)} rows={2}
-              className="flex-1 border border-emerald-200 rounded px-2 py-1.5 text-xs"
-              placeholder="어떤 조치를 지시하는지 입력하세요" />
-            <button
-              disabled={actionBusy || action === (item.action_taken || '')}
-              onClick={async () => { setActionBusy(true); try { await onSaveAction(action); } finally { setActionBusy(false); } }}
-              className="text-xs px-3 py-1.5 bg-emerald-600 text-white rounded font-semibold disabled:opacity-40 shrink-0">
-              {actionBusy ? '저장 중…' : '저장'}
-            </button>
-          </div>
-        ) : (
-          <p className="text-xs text-gray-600 whitespace-pre-wrap">{item.action_taken || '아직 작성된 조치사항이 없습니다.'}</p>
+      <p className="text-xs font-semibold text-gray-500 mb-1.5">🗂 이전 기록 <span className="font-normal text-gray-400">(읽기 전용)</span></p>
+      <div className="space-y-2 text-xs">
+        {String(item.review_note || '').trim() && (
+          <div><span className="font-semibold text-gray-600">검토의견</span><p className="text-gray-700 whitespace-pre-wrap break-words">{item.review_note}</p></div>
         )}
-
-        {canFinalize && (
-          <div className="flex gap-2 mt-2">
-            <button onClick={() => { setConclusion(''); setFinalizeModal('완료'); }}
-              className="flex-1 py-1.5 bg-emerald-600 text-white rounded text-xs font-semibold hover:bg-emerald-700">완료</button>
-            <button onClick={() => { setConclusion(''); setFinalizeModal('보류'); }}
-              className="flex-1 py-1.5 bg-red-500 text-white rounded text-xs font-semibold hover:bg-red-600">보류</button>
+        {(logs.length > 0 || item.progress_note) && (
+          <div>
+            <span className="font-semibold text-gray-600">조사내용</span>
+            <div className="space-y-1 mt-0.5">
+              {[...logs].reverse().map(l => (
+                <div key={l.id} className="flex items-start gap-2">
+                  <span className="shrink-0 text-gray-400 tabular-nums w-28">{l.at || ''}</span>
+                  <span className="shrink-0 font-medium text-gray-600 w-16 truncate" title={l.author}>{l.author || '—'}</span>
+                  <span className="flex-1 text-gray-700 whitespace-pre-wrap break-words">{l.text}</span>
+                </div>
+              ))}
+              {item.progress_note && <p className="text-gray-500 whitespace-pre-wrap break-words">{item.progress_note}</p>}
+            </div>
           </div>
         )}
-
-        {item.conclusion && (isDone || isHold) && (
-          <div className="mt-3 pt-3 border-t border-gray-200">
-            <p className="text-xs font-semibold text-gray-700 mb-1">🏁 결론</p>
-            <p className="text-xs text-gray-600 whitespace-pre-wrap">{item.conclusion}</p>
-          </div>
+        {String(item.action_taken || '').trim() && (
+          <div><span className="font-semibold text-gray-600">조치사항</span><p className="text-gray-700 whitespace-pre-wrap break-words">{item.action_taken}</p></div>
+        )}
+        {String(item.conclusion || '').trim() && (
+          <div><span className="font-semibold text-gray-600">결론</span><p className="text-gray-700 whitespace-pre-wrap break-words">{item.conclusion}</p></div>
         )}
       </div>
-      )}
-
-      {finalizeModal && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[500] p-4" onClick={() => setFinalizeModal(null)}>
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-sm p-5 space-y-3" onClick={e => e.stopPropagation()}>
-            <h3 className="font-bold text-gray-800">{finalizeModal === '완료' ? '완료 처리' : '보류 처리'}</h3>
-            <div>
-              <label className="text-xs text-gray-500">결론</label>
-              <textarea value={conclusion} onChange={e => setConclusion(e.target.value)} rows={3}
-                className="w-full border rounded px-2 py-1.5 text-sm mt-0.5" placeholder="최종 결론을 입력하세요" />
-            </div>
-            <div className="flex gap-2 pt-1">
-              <button onClick={submitFinalize} disabled={!conclusion.trim() || finalizeBusy}
-                className={`flex-1 py-2 rounded text-sm font-medium text-white disabled:opacity-40 ${finalizeModal === '완료' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-red-500 hover:bg-red-600'}`}>
-                {finalizeBusy ? '처리 중…' : `${finalizeModal} 처리`}
-              </button>
-              <button onClick={() => setFinalizeModal(null)} className="flex-1 py-2 border border-gray-200 rounded text-sm text-gray-600 hover:bg-gray-50">취소</button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
