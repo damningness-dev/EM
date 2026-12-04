@@ -2738,7 +2738,9 @@ function registerHandlers() {
     const cur = id ? list.find(p => p.id === id) : null;
     if (cur) {
       if (!me.isAdmin && cur.who !== me.username) return { ok: false, error: '본인의 업무만 수정할 수 있습니다' };
-      data.boardMyTasks = list.map(p => p.id === id ? { ...p, ...clean, updatedAt: now } : p);
+      // 관리자는 다른 사람에게 옮길 수 있다(개인별 업무표에서 끌어다 놓기)
+      const nextWho = me.isAdmin && who ? String(who).slice(0, 40) : cur.who;
+      data.boardMyTasks = list.map(p => p.id === id ? { ...p, ...clean, who: nextWho, updatedAt: now } : p);
     } else {
       const owner = me.isAdmin && who ? String(who).slice(0, 40) : me.username;
       if (!me.isAdmin && who && who !== me.username) return { ok: false, error: '본인의 업무만 추가할 수 있습니다' };

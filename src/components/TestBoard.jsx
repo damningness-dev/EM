@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { fetchWeeklyDuty, fetchWeeklyBoard, saveWeeklyBoard, syncAfterChange, fetchZones, fetchHolidays, fetchBlockedDates, fetchScheduleConfig, fetchTempSchedules, fetchTeamRecords, fetchBoardDone, setBoardDone, saveWeeklyDuty, fetchBoardNotes, saveBoardNote, deleteBoardNote, fetchBoardStages, setBoardStage, fetchMyTasks, saveMyTask, deleteMyTask, fetchUsagePoints } from '../lib/api';
+import { fetchWeeklyDuty, fetchWeeklyBoard, saveWeeklyBoard, syncAfterChange, fetchZones, fetchHolidays, fetchBlockedDates, fetchScheduleConfig, fetchTempSchedules, fetchTeamRecords, fetchBoardDone, setBoardDone, saveWeeklyDuty, fetchBoardNotes, saveBoardNote, deleteBoardNote, fetchBoardStages, setBoardStage, fetchMyTasks, saveMyTask, deleteMyTask, fetchUsagePoints, upsertUsagePoint } from '../lib/api';
 import { buildHolidayMap, setScheduleConfig, totalCount } from '../lib/schedule';
 import { mergeScheduleConfig, buildZoneOrderRank, buildScheduleByDate, monitoringButtons } from '../lib/monitoringDay';
 import { boardTasksOn, scheduleLabel, ROTATION_UNITS, rotationState, rotationPool, rotationLabel, fmtDate } from '../lib/boardRotation';
@@ -62,6 +62,8 @@ const CAT_STAGES = {
 const LEGACY_STAGE = { '계획서 작성': '계획서 작성 중', '보고서 작성': '보고서 작성 중', '시험 대기중': '시험 예정', '시험 진행 중': '시험 예정' };
 const TEST_STAGE = '시험 예정'; // 이 단계를 고르면 시험 예정일을 입력받아 제목 옆에 빨간 글씨로 보여준다
 const testMd = (ds) => { const d = new Date(`${ds}T00:00:00`); return `${d.getMonth() + 1}/${d.getDate()}(${'일월화수목금토'[d.getDay()]})`; };
+// 업무별 진행상황 항목의 담당자 목록(예전 단일 담당자 값도 함께 읽는다)
+const upAssignees = (u) => (Array.isArray(u?.assignees) ? u.assignees : u?.assignee ? [u.assignee] : []);
 const badgeShort = (t) => (t.kind ? KIND_SHORT[t.kind] : t.cat ? CAT_LABEL[t.cat] : KIND_SHORT['']);
 const badgeCls = (t) => (t.kind ? KIND_BADGE[t.kind] : t.cat ? CAT_BADGE[t.cat] : KIND_BADGE['']);
 const stFinalCls = (stage, cat) => (stage === CAT_STAGES[cat][CAT_STAGES[cat].length - 1] ? 'bg-green-600 text-white border-green-600' : 'bg-white text-gray-700 border-gray-300');
@@ -495,6 +497,8 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
   function dropOnStaff(e, who) {
     e.preventDefault(); setOverCol(null);
     const d = readDrag(e);
+    if (d?.kind === 'my') { if (d.from !== who && guard()) moveMyTask(d.taskId, d.from, who); return; }
+    if (d?.kind === 'up') { if (d.from !== who && guard()) moveUsageAssignee(d.upId, d.from, who); return; }
     if ((d?.kind === 'mon' || d?.kind === 'mon-placed') && d.mkey && d.date) {
       if (guard()) setMonAssign(d.date, d.mkey, { who, label: d.label, tip: d.tip });
       return;
@@ -528,6 +532,39 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
     const emAssign = { ...emAssignAll };
     if (value) emAssign[mkey] = value; else delete emAssign[mkey];
     commit({ ...board, emAssign, monAssign: {} });
+  }
+  // 개인이 추가한 비주기 업무를 다른 근무자에게 옮긴다(관리자). 고른 진행 단계·시험 예정일도 함께 옮긴다.
+  async function moveMyTask(taskId, from, to) {
+    const p = myTasks.find(x => x.id === taskId);
+    if (!p) return;
+    setMyTasks(list => list.map(x => (x.id === taskId ? { ...x, who: to } : x)));
+    try {
+      const r = await saveMyTask({ id: p.id, who: to, name: p.name, cat: p.cat || '', due: p.due || '', note: p.note || '' });
+      if (!r?.ok) { flash(r?.error || '옮기지 못했습니다', true); fetchMyTasks().then(l => setMyTasks(Array.isArray(l) ? l : [])).catch(() => {}); return; }
+      const st = stages.find(x => x.id === `${taskId}|${from}`);
+      if (st?.stage) {
+        const nid = `${taskId}|${to}`;
+        setStages(list => [...list.filter(x => x.id !== nid), { ...st, id: nid, who: to }]);
+        await setBoardStage({ taskId, who: to, stage: st.stage, testDate: st.testDate || '' });
+      }
+      syncAfterChange().catch(() => {});
+      flash(`'${p.name}'을(를) ${to}님에게 옮겼습니다.`);
+    } catch { flash('옮기지 못했습니다', true); }
+  }
+  // 담당 업무(업무별 진행상황)를 다른 근무자에게 옮긴다(관리자) — 담당자 목록에서 from을 빼고 to를 넣는다
+  async function moveUsageAssignee(upId, from, to) {
+    const u = ups.find(x => x.id === upId);
+    if (!u) return;
+    const cur = upAssignees(u);
+    const next = [...cur.filter(n => n !== from), ...(cur.includes(to) ? [] : [to])];
+    const updated = { ...u, assignees: next };
+    setUps(list => list.map(x => (x.id === upId ? updated : x)));
+    try {
+      const saved = await upsertUsagePoint(updated);
+      if (saved?.id) setUps(list => list.map(x => (x.id === upId ? saved : x)));
+      syncAfterChange().catch(() => {});
+      flash(`'${u.title || '업무'}' 담당자를 ${from} → ${to}(으)로 바꿨습니다.`);
+    } catch { flash('담당자를 바꾸지 못했습니다', true); fetchUsagePoints().then(l => setUps(Array.isArray(l) ? l : [])).catch(() => {}); }
   }
   function dropOnPalette(e) {
     e.preventDefault(); setOverPalette(false);
@@ -979,8 +1016,8 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
                       const dl = track ? dueLabel(pr.due, effStatus) : null;
                       return (
                         <div key={id}
-                          draggable={adminUnlocked && !t.personal}
-                          onDragStart={e => startDrag(e, { kind: 'placed', taskId: id, from: who })}
+                          draggable={adminUnlocked}
+                          onDragStart={e => startDrag(e, t.personal ? { kind: 'my', taskId: id, from: who } : { kind: 'placed', taskId: id, from: who })}
                           onDragOver={e => { if (adminUnlocked) e.preventDefault(); }}
                           onDrop={e => {
                             const d = readDrag(e);
@@ -1041,7 +1078,7 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
                     {(() => {
                       // 업무별 진행상황의 단계(미완료·진행중·완료) — 예전 단계 이름은 새 단계로 읽는다
                       const stageOfUp = (u) => ({ '신청': '미완료', '접수': '미완료', '보류': '미완료', '조사 중': '진행중', '조치 중': '진행중' }[u.progress] || (['미완료', '진행중', '완료'].includes(u.progress) ? u.progress : '미완료'));
-                      const assignees = (u) => (Array.isArray(u.assignees) ? u.assignees : u.assignee ? [u.assignee] : []);
+                      const assignees = upAssignees;
                       const UP_CLS = { '미완료': 'bg-gray-100 text-gray-600', '진행중': 'bg-blue-100 text-blue-700' };
                       const mine = ups.filter(u => assignees(u).includes(who) && stageOfUp(u) !== '완료')
                         .sort((p, q) => String(p.due_date || '9999').localeCompare(String(q.due_date || '9999')) || String(p.title || '').localeCompare(String(q.title || '')));
@@ -1050,8 +1087,9 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
                           <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-1.5 space-y-1.5 h-full">
                             <p className="text-[11px] font-bold px-1 text-indigo-700 flex items-center">📍 담당 업무 <span className="ml-1 font-normal text-gray-400">업무별 진행상황</span>{mine.length > 0 && <span className="ml-auto font-semibold">{mine.length}건</span>}</p>
                             {mine.map(u => { const dl = u.due_date ? dueLabel(u.due_date, 'todo') : null; return (
-                              <div key={u.id} onClick={() => onOpenPage?.('usagepoints')} title="누르면 업무별 진행상황으로 이동합니다"
-                                className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 flex items-center gap-1.5 cursor-pointer hover:bg-indigo-50 select-none">
+                              <div key={u.id} onClick={() => onOpenPage?.('usagepoints')} title={adminUnlocked ? '누르면 업무별 진행상황으로 이동 · 끌어서 다른 근무자 칸에 놓으면 담당자가 바뀝니다' : '누르면 업무별 진행상황으로 이동합니다'}
+                                draggable={adminUnlocked} onDragStart={e => startDrag(e, { kind: 'up', upId: u.id, from: who })}
+                                className={`rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 flex items-center gap-1.5 cursor-pointer hover:bg-indigo-50 select-none ${adminUnlocked ? 'active:cursor-grabbing' : ''}`}>
                                 <span className={`shrink-0 text-[10px] leading-none font-bold px-1.5 py-1 rounded-full ${UP_CLS[stageOfUp(u)] || UP_CLS['미완료']}`}>{stageOfUp(u)}</span>
                                 <span className="min-w-0 flex-1 text-sm font-medium text-gray-800 break-words">{u.title || '(제목 없음)'}</span>
                                 {dl && <span className={`shrink-0 text-[11px] leading-none font-bold px-1.5 py-1 rounded border ${dl.cls}`} title={`완료기한 ${u.due_date}`}>{dl.text}</span>}
