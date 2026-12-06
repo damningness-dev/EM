@@ -89,7 +89,8 @@ function dueLabel(due, status) {
   const diff = Math.round((new Date(due + 'T00:00:00') - new Date(todayStr() + 'T00:00:00')) / 86400000);
   const text = diff === 0 ? 'D-DAY' : diff > 0 ? `D-${diff}` : `D+${-diff}`;
   if (status === 'done') return { text, cls: 'text-gray-400 bg-gray-50 border-gray-200' };
-  if (diff <= 0) return { text, cls: 'text-red-600 bg-red-50 border-red-200' };
+  if (diff < 0) return { text, cls: 'text-white bg-red-600 border-red-600', overdue: true }; // 기한이 지났으면 진한 빨강으로 강조
+  if (diff === 0) return { text, cls: 'text-red-600 bg-red-50 border-red-200' };
   if (diff <= 7) return { text, cls: 'text-yellow-700 bg-yellow-100 border-yellow-300' }; // 일주일 전부터 노랑
   return { text, cls: 'text-gray-500 bg-white/70 border-gray-300' };
 }
@@ -1014,6 +1015,7 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
                       const done = doneEntry ? doneEntry.done : (hasStages ? stageFinalOf(t) : (track && pr.status === 'done'));
                       const effStatus = track ? (done ? 'done' : pr.status === 'done' ? 'todo' : pr.status) : 'todo';
                       const dl = track ? dueLabel(pr.due, effStatus) : null;
+                      const overdue = !!(dl?.overdue && !done); // 비주기 업무의 기한(D-day)이 지났는데 아직 완료되지 않음
                       return (
                         <div key={id}
                           draggable={adminUnlocked}
@@ -1026,7 +1028,7 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
                           onClick={() => chipClick(() => (t.personal ? openMy(t) : openTask(t)))}
                           onDoubleClick={() => chipDouble(() => toggleDone(who, t.kind ? monDate : '*', id, done, { name: t.name, kind: t.kind || '' }))}
                           onMouseEnter={e => showTip(e, t, who)} onMouseLeave={() => setTip(null)}
-                          style={done ? HATCH : undefined}
+                          style={done ? HATCH : overdue ? { borderColor: '#dc2626', boxShadow: '0 0 0 2px rgba(220,38,38,.45)', backgroundColor: '#fef2f2' } : undefined}
                           className={`rounded-lg border px-2.5 py-2 shadow-sm cursor-pointer select-none ${done ? 'bg-green-200 border-green-500 text-green-900' : c.chip} ${adminUnlocked ? 'active:cursor-grabbing' : ''}`}>
                           <div className="flex items-center gap-1.5">
                             <span className={`shrink-0 text-[10px] leading-none font-bold px-1.5 py-1 rounded border ${badgeCls(t)}`}>{badgeShort(t)}</span>
@@ -1045,7 +1047,7 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
                             {done && <span className="shrink-0 text-[10px] leading-none font-bold px-1.5 py-1 rounded bg-green-600 text-white">✓ 완료</span>}
                             {rs && <span className="text-indigo-500 text-xs leading-none">🔄</span>}
                             {!track && t.alarmTime && <span className="shrink-0 ml-auto text-xs font-bold tabular-nums text-gray-600 bg-white/70 border border-black/10 rounded px-1.5 py-0.5" title="시간">{t.alarmTime}</span>}
-                            {track && dl && <span className={`shrink-0 text-[11px] leading-none font-bold px-1.5 py-1 rounded border ${dl.cls}`} title={`마감 ${pr.due}`}>{dl.text}</span>}
+                            {track && dl && <span className={`shrink-0 text-[11px] leading-none font-bold px-1.5 py-1 rounded border ${dl.cls}`} title={overdue ? `마감 ${pr.due} — 기한이 지났습니다` : `마감 ${pr.due}`}>{overdue ? `⚠ ${dl.text}` : dl.text}</span>}
                             {hasStages ? (
                               <select value={stage} disabled={!canStage} onChange={e => changeStage(who, id, e.target.value)}
                                 onMouseDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} draggable={false}
