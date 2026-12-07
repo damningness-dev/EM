@@ -3359,6 +3359,72 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
             </div>
           )}
 
+          {/* 이번 달 측정 포인트 — 날짜를 고르지 않았을 때 보인다. 종류별 월 합계와 일 평균(측정이 있는 날 기준).
+              달력 칸의 포인트 칩과 같은 기준: 부유균·낙하균·표면균·부유입자, 질소·압축은 대분류별 통합 값, 임시일정 포함 */}
+          {!selectedDay && (() => {
+            const pre = `${year}-${String(month).padStart(2, '0')}-`;
+            const sum = { f: 0, l: 0, s: 0, p: 0 }, comb = {};
+            const days = new Set();
+            Object.entries(scheduleByDate).forEach(([ds, arr]) => {
+              if (!ds.startsWith(pre)) return;
+              arr.forEach(({ zone }) => {
+                let n;
+                if (isCombinedCat(zone.category, scheduleConfig)) {
+                  const major = getMajorCat(zone.category, scheduleConfig);
+                  n = zone.points_float || 0; comb[major] = (comb[major] || 0) + n;
+                } else {
+                  sum.f += zone.points_float || 0; sum.l += zone.points_fall || 0; sum.s += zone.points_surface || 0; sum.p += zone.points_particle || 0;
+                  n = (zone.points_float || 0) + (zone.points_fall || 0) + (zone.points_surface || 0) + (zone.points_particle || 0);
+                }
+                if (n > 0) days.add(ds);
+              });
+            });
+            Object.entries(tempByDate).forEach(([ds, arr]) => {
+              if (!ds.startsWith(pre)) return;
+              (arr || []).forEach(e => {
+                sum.f += e.points_float || 0; sum.l += e.points_fall || 0; sum.s += e.points_surface || 0; sum.p += e.points_particle || 0;
+                if ((e.points_float || 0) + (e.points_fall || 0) + (e.points_surface || 0) + (e.points_particle || 0) > 0) days.add(ds);
+              });
+            });
+            const majorName = { '질소가스': '질소', '압축공기': '압축공기', '용수': '용수' };
+            const majorDot = { '질소가스': 'bg-purple-500', '압축공기': 'bg-yellow-500', '용수': 'bg-teal-500' };
+            const rows = [
+              { k: 'p', name: '부유입자', v: sum.p, dot: 'bg-pink-500' },
+              { k: 'f', name: '부유균', v: sum.f, dot: 'bg-blue-500' },
+              { k: 'l', name: '낙하균', v: sum.l, dot: 'bg-orange-500' },
+              { k: 's', name: '표면균', v: sum.s, dot: 'bg-green-500' },
+              ...Object.entries(comb).map(([m, v]) => ({ k: m, name: majorName[m] || m, v, dot: majorDot[m] || 'bg-gray-400' })),
+            ];
+            const total = rows.reduce((a, r) => a + r.v, 0);
+            const nd = days.size;
+            const avg = (v) => (nd ? (Math.round((v / nd) * 10) / 10).toLocaleString() : '0');
+            return (
+              <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+                <div className="px-4 py-2.5 border-b border-gray-100 bg-gray-50 flex items-baseline gap-2">
+                  <p className="text-xs font-semibold text-gray-600">📊 {month}월 측정 포인트</p>
+                  <span className="ml-auto text-[11px] text-gray-400" title="일 평균 = 월 합계 ÷ 측정이 있는 날 수">측정일 {nd}일</span>
+                </div>
+                <div className="px-4 pt-2 pb-1 grid grid-cols-[1fr_auto_auto] gap-x-3 text-[11px] text-gray-400">
+                  <span>종류</span><span className="text-right">월 합계</span><span className="text-right w-14">일 평균</span>
+                </div>
+                <div className="divide-y divide-gray-50">
+                  {rows.map(r => (
+                    <div key={r.k} className={`px-4 py-1.5 grid grid-cols-[1fr_auto_auto] gap-x-3 items-center text-sm ${r.v ? '' : 'opacity-40'}`}>
+                      <span className="flex items-center gap-2 text-gray-700"><span className={`w-2 h-2 rounded-full ${r.dot}`} />{r.name}</span>
+                      <span className="text-right font-semibold text-gray-800 tabular-nums">{r.v.toLocaleString()}<span className="text-[11px] font-normal text-gray-400 ml-0.5">포인트</span></span>
+                      <span className="text-right w-14 tabular-nums text-gray-600">{avg(r.v)}</span>
+                    </div>
+                  ))}
+                  <div className="px-4 py-2 grid grid-cols-[1fr_auto_auto] gap-x-3 items-center text-sm bg-gray-50/70">
+                    <span className="font-semibold text-gray-700">합계</span>
+                    <span className="text-right font-bold text-gray-900 tabular-nums">{total.toLocaleString()}<span className="text-[11px] font-normal text-gray-400 ml-0.5">포인트</span></span>
+                    <span className="text-right w-14 tabular-nums font-semibold text-gray-700">{avg(total)}</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* AHU plan — 날짜를 선택하면 일정확인창이 사이드바 공간을 온전히 쓰도록 숨긴다 */}
           {!selectedDay && ahuTasks.length > 0 && (
             <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
