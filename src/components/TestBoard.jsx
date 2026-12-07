@@ -84,14 +84,18 @@ function dutyTasksOf(duty) {
 }
 
 // 마감까지 남은 날: D-3 / D-DAY / D+2(지남). 7일 이내 노랑, 마감일·지남 빨강, 완료는 회색.
+// 오늘부터 기한까지 남은 날 수(지났으면 음수)
+const daysLeft = (due) => Math.round((new Date(due + 'T00:00:00') - new Date(todayStr() + 'T00:00:00')) / 86400000);
+// 업무별 진행상황의 단계(미완료·진행중·완료) — 예전 단계 이름은 새 단계로 읽는다
+const upStageOf = (u) => ({ '신청': '미완료', '접수': '미완료', '보류': '미완료', '조사 중': '진행중', '조치 중': '진행중' }[u?.progress] || (['미완료', '진행중', '완료'].includes(u?.progress) ? u.progress : '미완료'));
 function dueLabel(due, status) {
   if (!due) return null;
   const diff = Math.round((new Date(due + 'T00:00:00') - new Date(todayStr() + 'T00:00:00')) / 86400000);
   const text = diff === 0 ? 'D-DAY' : diff > 0 ? `D-${diff}` : `D+${-diff}`;
   if (status === 'done') return { text, cls: 'text-gray-400 bg-gray-50 border-gray-200' };
   if (diff < 0) return { text, cls: 'text-white bg-red-600 border-red-600', overdue: true }; // 기한이 지났으면 진한 빨강으로 강조
-  if (diff === 0) return { text, cls: 'text-red-600 bg-red-50 border-red-200' };
-  if (diff <= 7) return { text, cls: 'text-yellow-700 bg-yellow-100 border-yellow-300' }; // 일주일 전부터 노랑
+  if (diff <= 1) return { text, cls: 'text-red-600 bg-red-50 border-red-300' }; // 하루 전(D-1)부터 빨강
+  if (diff <= 7) return { text, cls: 'text-orange-700 bg-orange-100 border-orange-300' }; // 일주일 전부터 주황
   return { text, cls: 'text-gray-500 bg-white/70 border-gray-300' };
 }
 
@@ -955,6 +959,15 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
               const visIds = ids.filter(id => { const t = taskById.get(id); if (t?.kind) return true; if (t && CAT_STAGES[t.cat]) return !doneMap.get(`*|${id}|${who}`)?.done; return !isDoneTask(id); });
               const visEm = emIds;
               const over = overCol === who;
+              // 기한 경고 — 아직 끝나지 않은 비주기 업무와 담당 업무(업무별 진행상황)의 기한을 센다
+              //   기한 지남(D+) · 하루 전부터(D-1·D-DAY) 빨강 · 일주일 전부터(D-7~D-2) 주황
+              const dueItems = [
+                ...visIds.map(id => taskById.get(id)).filter(t => t && !t.kind && !isDoneTask(t.id)).map(t => ({ name: t.name, due: prOf(t, who, rotOf(t)).due })),
+                ...ups.filter(u => upAssignees(u).includes(who) && upStageOf(u) !== '완료').map(u => ({ name: u.title || '(제목 없음)', due: u.due_date })),
+              ].filter(x => x.due).map(x => ({ ...x, left: daysLeft(x.due) }));
+              const overdueList = dueItems.filter(x => x.left < 0);
+              const soonList = dueItems.filter(x => x.left >= 0 && x.left <= 7).sort((a, b) => a.left - b.left);
+              const soonRed = soonList.some(x => x.left <= 1);
               const lv = viewMode === 'day' ? leaveOf(who, monDate) : '';
               const away = lv === 'annual';
               return (
@@ -973,7 +986,17 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
                   )}
                   <div className={`px-3 py-2.5 rounded-t-[10px] flex items-center justify-between ${c.head}`}>
                     <span className="font-semibold">👤 {who}{lv && <span className="ml-2 text-[11px] px-1.5 py-0.5 rounded bg-white/90 text-red-600 font-bold align-middle" title="이 날 휴가 — 달력의 연차·반차 기록 기준">{away ? '✕ ' : ''}{LEAVE_TEXT[lv]}</span>}</span>
-                    <span className="text-xs opacity-90">{totalCnt === 0 ? '0건' : `${doneCnt}/${totalCnt} 완료`}</span>
+                    <span className="flex items-center gap-1.5">
+                      {overdueList.length > 0 && (
+                        <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-red-600 text-white border border-white/70"
+                          title={`기한이 지난 일정\n${overdueList.map(x => `· ${x.name} (D+${-x.left})`).join('\n')}`}>⚠ 기한 지남 {overdueList.length}건</span>
+                      )}
+                      {soonList.length > 0 && (
+                        <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded border ${soonRed ? 'bg-red-50 text-red-600 border-red-300' : 'bg-orange-100 text-orange-700 border-orange-300'}`}
+                          title={`기한이 다가오는 일정(빨강: 하루 전부터, 주황: 일주일 전부터)\n${soonList.map(x => `· ${x.name} (${x.left === 0 ? 'D-DAY' : `D-${x.left}`})`).join('\n')}`}>⏰ 임박 {soonList.length}건</span>
+                      )}
+                      <span className="text-xs opacity-90">{totalCnt === 0 ? '0건' : `${doneCnt}/${totalCnt} 완료`}</span>
+                    </span>
                   </div>
                   <div className="px-2.5 pt-2.5">
                       <div className="rounded-lg border border-emerald-300 bg-emerald-50/70 p-1.5 space-y-1.5">
@@ -1079,7 +1102,7 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
                     {/* 담당 업무 — 업무별 진행상황에서 이 사람이 담당자로 지정된 건(완료 전까지), 완료기한 D-day와 진행 단계 */}
                     {(() => {
                       // 업무별 진행상황의 단계(미완료·진행중·완료) — 예전 단계 이름은 새 단계로 읽는다
-                      const stageOfUp = (u) => ({ '신청': '미완료', '접수': '미완료', '보류': '미완료', '조사 중': '진행중', '조치 중': '진행중' }[u.progress] || (['미완료', '진행중', '완료'].includes(u.progress) ? u.progress : '미완료'));
+                      const stageOfUp = upStageOf;
                       const assignees = upAssignees;
                       const UP_CLS = { '미완료': 'bg-gray-100 text-gray-600', '진행중': 'bg-blue-100 text-blue-700' };
                       const mine = ups.filter(u => assignees(u).includes(who) && stageOfUp(u) !== '완료')
