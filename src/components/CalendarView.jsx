@@ -164,6 +164,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
   const [year, setYear] = useState(initYear || today.getFullYear());
   const [month, setMonth] = useState(today.getMonth() + 1);
   const [selectedDay, setSelectedDay] = useState(null);
+  const [yearPts, setYearPts] = useState(null); // 연간 측정 포인트 창(연도)
   const [monTab, setMonTab] = useState('all'); // 모니터링 현황 탭: all | done | pending
   const [flashTarget, setFlashTarget] = useState(null); // { zoneId, num } — 모니터링 현황에서 클릭한 항목만 잠깐 빨갛게 깜빡임
   const flashTimerRef = useRef(null);
@@ -1136,6 +1137,33 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
 
   // 모니터링 현황 패널: 이번 달 측정 일정(회차 단위)을 완료/예정으로 나눠 탭으로 보여준다.
   // 분기·반기·년 창으로 다른 달에서 넘어온 회차(carried)는 목록에는 보이지만 이번 달 일정 건수·진행률에는 세지 않는다.
+  // 측정 포인트 집계 — pre로 시작하는 날짜(예: '2026-12-' 한 달, '2026-' 한 해)의 종류별 합계와 측정한 날 수.
+  // 달력 칸의 포인트 칩과 같은 기준: 부유균·낙하균·표면균·부유입자, 질소·압축공기는 대분류별 통합 값, 임시일정 포함.
+  function pointStats(pre) {
+    const v = { p: 0, f: 0, l: 0, s: 0 }, d = { p: new Set(), f: new Set(), l: new Set(), s: new Set() }, comb = {}, combD = {};
+    const all = new Set();
+    const addStd = (ds, o) => {
+      [['f', o.points_float], ['l', o.points_fall], ['s', o.points_surface], ['p', o.points_particle]].forEach(([k, n]) => { if (n > 0) { v[k] += n; d[k].add(ds); all.add(ds); } });
+    };
+    Object.entries(scheduleByDate).forEach(([ds, arr]) => {
+      if (!ds.startsWith(pre)) return;
+      arr.forEach(({ zone }) => {
+        if (isCombinedCat(zone.category, scheduleConfig)) {
+          const major = getMajorCat(zone.category, scheduleConfig), n = zone.points_float || 0;
+          if (n > 0) { comb[major] = (comb[major] || 0) + n; (combD[major] = combD[major] || new Set()).add(ds); all.add(ds); }
+        } else addStd(ds, zone);
+      });
+    });
+    Object.entries(tempByDate).forEach(([ds, arr]) => { if (ds.startsWith(pre)) (arr || []).forEach(e => addStd(ds, e)); });
+    const majorName = { '질소가스': '질소', '압축공기': '압축공기', '용수': '용수' };
+    const majorDot = { '질소가스': 'bg-purple-500', '압축공기': 'bg-yellow-500', '용수': 'bg-teal-500' };
+    const rows = [
+      { k: 'p', name: '부유입자', dot: 'bg-pink-500' }, { k: 'f', name: '부유균', dot: 'bg-blue-500' },
+      { k: 'l', name: '낙하균', dot: 'bg-orange-500' }, { k: 's', name: '표면균', dot: 'bg-green-500' },
+    ].map(r => ({ ...r, v: v[r.k], days: d[r.k].size }))
+      .concat(Object.keys(comb).sort().map(m => ({ k: m, name: majorName[m] || m, dot: majorDot[m] || 'bg-gray-400', v: comb[m], days: combD[m].size })));
+    return { rows, total: rows.reduce((a, r) => a + r.v, 0), totalDays: all.size };
+  }
   const countedRows = monitorRows.filter(r => !r.carried);
   const startCount = countedRows.filter(r => r.measurement.isFirst).length; // 이번 달에 시작하는(첫 측정) 일정
   const endCount = countedRows.filter(r => r.measurement.isLast).length; // 이번 달에 끝나는(마지막 측정) 일정
@@ -3362,63 +3390,99 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
           {/* 이번 달 측정 포인트 — 날짜를 고르지 않았을 때 보인다. 종류별 월 합계와 일 평균(측정이 있는 날 기준).
               달력 칸의 포인트 칩과 같은 기준: 부유균·낙하균·표면균·부유입자, 질소·압축은 대분류별 통합 값, 임시일정 포함 */}
           {!selectedDay && (() => {
-            const pre = `${year}-${String(month).padStart(2, '0')}-`;
-            const sum = { f: 0, l: 0, s: 0, p: 0 }, comb = {};
-            const days = new Set();
-            Object.entries(scheduleByDate).forEach(([ds, arr]) => {
-              if (!ds.startsWith(pre)) return;
-              arr.forEach(({ zone }) => {
-                let n;
-                if (isCombinedCat(zone.category, scheduleConfig)) {
-                  const major = getMajorCat(zone.category, scheduleConfig);
-                  n = zone.points_float || 0; comb[major] = (comb[major] || 0) + n;
-                } else {
-                  sum.f += zone.points_float || 0; sum.l += zone.points_fall || 0; sum.s += zone.points_surface || 0; sum.p += zone.points_particle || 0;
-                  n = (zone.points_float || 0) + (zone.points_fall || 0) + (zone.points_surface || 0) + (zone.points_particle || 0);
-                }
-                if (n > 0) days.add(ds);
-              });
-            });
-            Object.entries(tempByDate).forEach(([ds, arr]) => {
-              if (!ds.startsWith(pre)) return;
-              (arr || []).forEach(e => {
-                sum.f += e.points_float || 0; sum.l += e.points_fall || 0; sum.s += e.points_surface || 0; sum.p += e.points_particle || 0;
-                if ((e.points_float || 0) + (e.points_fall || 0) + (e.points_surface || 0) + (e.points_particle || 0) > 0) days.add(ds);
-              });
-            });
-            const majorName = { '질소가스': '질소', '압축공기': '압축공기', '용수': '용수' };
-            const majorDot = { '질소가스': 'bg-purple-500', '압축공기': 'bg-yellow-500', '용수': 'bg-teal-500' };
-            const rows = [
-              { k: 'p', name: '부유입자', v: sum.p, dot: 'bg-pink-500' },
-              { k: 'f', name: '부유균', v: sum.f, dot: 'bg-blue-500' },
-              { k: 'l', name: '낙하균', v: sum.l, dot: 'bg-orange-500' },
-              { k: 's', name: '표면균', v: sum.s, dot: 'bg-green-500' },
-              ...Object.entries(comb).map(([m, v]) => ({ k: m, name: majorName[m] || m, v, dot: majorDot[m] || 'bg-gray-400' })),
-            ];
-            const total = rows.reduce((a, r) => a + r.v, 0);
-            const nd = days.size;
-            const avg = (v) => (nd ? (Math.round((v / nd) * 10) / 10).toLocaleString() : '0');
+            const ms = pointStats(`${year}-${String(month).padStart(2, '0')}-`);
+            const avg = (v, d) => (d ? (Math.round((v / d) * 10) / 10).toLocaleString() : '0');
             return (
               <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
-                <div className="px-4 py-2.5 border-b border-gray-100 bg-gray-50 flex items-baseline gap-2">
-                  <p className="text-xs font-semibold text-gray-600">📊 {month}월 측정 포인트</p>
-                  <span className="ml-auto text-[11px] text-gray-400" title="일 평균 = 월 합계 ÷ 측정이 있는 날 수">측정일 {nd}일</span>
-                </div>
+                <button type="button" onClick={() => setYearPts(year)} title="눌러서 연간 측정 포인트 보기"
+                  className="w-full px-4 py-2.5 border-b border-gray-100 bg-gray-50 hover:bg-blue-50 flex items-baseline gap-2 text-left">
+                  <p className="text-xs font-semibold text-gray-600 whitespace-nowrap">📊 {month}월 측정 포인트</p>
+                  <span className="ml-auto text-[11px] text-gray-400 whitespace-nowrap" title="측정이 하나라도 있는 날 수">측정일 {ms.totalDays}일 · <span className="text-blue-500 font-semibold">연간 ›</span></span>
+                </button>
                 <div className="px-4 pt-2 pb-1 grid grid-cols-[1fr_auto_auto] gap-x-3 text-[11px] text-gray-400">
-                  <span>종류</span><span className="text-right">월 합계</span><span className="text-right w-14">일 평균</span>
+                  <span>종류</span><span className="text-right">월 합계</span><span className="text-right w-16" title="그 종류를 측정한 날 기준 하루 평균">일 평균</span>
                 </div>
                 <div className="divide-y divide-gray-50">
-                  {rows.map(r => (
+                  {ms.rows.map(r => (
                     <div key={r.k} className={`px-4 py-1.5 grid grid-cols-[1fr_auto_auto] gap-x-3 items-center text-sm ${r.v ? '' : 'opacity-40'}`}>
                       <span className="flex items-center gap-2 text-gray-700"><span className={`w-2 h-2 rounded-full ${r.dot}`} />{r.name}</span>
                       <span className="text-right font-semibold text-gray-800 tabular-nums">{r.v.toLocaleString()}<span className="text-[11px] font-normal text-gray-400 ml-0.5">포인트</span></span>
-                      <span className="text-right w-14 tabular-nums text-gray-600">{avg(r.v)}</span>
+                      <span className="text-right w-16 tabular-nums text-gray-600" title={`${r.name} 측정일 ${r.days}일 기준`}>{avg(r.v, r.days)}<span className="text-[10px] text-gray-400 ml-0.5">/{r.days}일</span></span>
                     </div>
                   ))}
                   <div className="px-4 py-2 grid grid-cols-[1fr_auto_auto] gap-x-3 items-center text-sm bg-gray-50/70">
                     <span className="font-semibold text-gray-700">합계</span>
-                    <span className="text-right font-bold text-gray-900 tabular-nums">{total.toLocaleString()}<span className="text-[11px] font-normal text-gray-400 ml-0.5">포인트</span></span>
-                    <span className="text-right w-14 tabular-nums font-semibold text-gray-700">{avg(total)}</span>
+                    <span className="text-right font-bold text-gray-900 tabular-nums">{ms.total.toLocaleString()}<span className="text-[11px] font-normal text-gray-400 ml-0.5">포인트</span></span>
+                    <span className="text-right w-16 tabular-nums font-semibold text-gray-700" title={`측정일 ${ms.totalDays}일 기준`}>{avg(ms.total, ms.totalDays)}<span className="text-[10px] font-normal text-gray-400 ml-0.5">/{ms.totalDays}일</span></span>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* 연간 측정 포인트 — 월별 합계 표 + 종류별 연 합계·월 평균·일 평균(그 종류를 측정한 날 기준) */}
+          {yearPts && (() => {
+            const months = Array.from({ length: 12 }, (_, i) => ({ m: i + 1, st: pointStats(`${yearPts}-${String(i + 1).padStart(2, '0')}-`) }));
+            const ys = pointStats(`${yearPts}-`);
+            const cols = ys.rows;
+            const activeMonths = months.filter(x => x.st.total > 0).length;
+            const r1 = (v) => (Math.round(v * 10) / 10).toLocaleString();
+            return (
+              <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/40" onClick={() => setYearPts(null)}>
+                <div className="bg-white rounded-2xl shadow-2xl w-[56rem] max-w-[96vw] max-h-[90vh] flex flex-col" onClick={e => e.stopPropagation()}>
+                  <div className="px-5 py-3.5 border-b border-gray-100 flex items-center gap-3">
+                    <button type="button" onClick={() => setYearPts(y => y - 1)} className="w-7 h-7 rounded-full border border-gray-300 text-gray-600 hover:bg-gray-50">‹</button>
+                    <h3 className="text-base font-bold text-gray-900">📊 {yearPts}년 측정 포인트</h3>
+                    <button type="button" onClick={() => setYearPts(y => y + 1)} className="w-7 h-7 rounded-full border border-gray-300 text-gray-600 hover:bg-gray-50">›</button>
+                    <span className="text-xs text-gray-400">월을 누르면 그 달 달력으로 이동합니다</span>
+                    <button type="button" onClick={() => setYearPts(null)} className="ml-auto text-gray-400 hover:text-gray-700 text-lg px-2">✕</button>
+                  </div>
+                  <div className="overflow-auto px-5 py-3">
+                    <table className="w-full text-sm border border-gray-200">
+                      <thead className="bg-gray-50 text-xs text-gray-500">
+                        <tr>
+                          <th className="px-2 py-2 text-left font-medium w-16">월</th>
+                          {cols.map(c => <th key={c.k} className="px-2 py-2 text-right font-medium"><span className="inline-flex items-center gap-1"><span className={`w-2 h-2 rounded-full ${c.dot}`} />{c.name}</span></th>)}
+                          <th className="px-2 py-2 text-right font-semibold text-gray-700">합계</th>
+                          <th className="px-2 py-2 text-right font-medium w-16">측정일</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {months.map(({ m, st }) => {
+                          const byK = Object.fromEntries(st.rows.map(r => [r.k, r.v]));
+                          return (
+                            <tr key={m} onClick={() => { setYear(yearPts); onYearChange?.(yearPts); setMonth(m); setYearPts(null); }}
+                              className={`border-t border-gray-100 cursor-pointer hover:bg-blue-50 ${yearPts === year && m === month ? 'bg-blue-50/60' : ''} ${st.total ? '' : 'text-gray-300'}`}>
+                              <td className="px-2 py-1.5 font-medium">{m}월</td>
+                              {cols.map(c => <td key={c.k} className="px-2 py-1.5 text-right tabular-nums">{(byK[c.k] || 0).toLocaleString()}</td>)}
+                              <td className="px-2 py-1.5 text-right tabular-nums font-semibold">{st.total.toLocaleString()}</td>
+                              <td className="px-2 py-1.5 text-right tabular-nums text-gray-500">{st.totalDays}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                      <tfoot className="text-sm">
+                        <tr className="border-t-2 border-gray-300 bg-gray-50 font-bold">
+                          <td className="px-2 py-2">연 합계</td>
+                          {cols.map(c => <td key={c.k} className="px-2 py-2 text-right tabular-nums">{c.v.toLocaleString()}</td>)}
+                          <td className="px-2 py-2 text-right tabular-nums">{ys.total.toLocaleString()}</td>
+                          <td className="px-2 py-2 text-right tabular-nums text-gray-500">{ys.totalDays}</td>
+                        </tr>
+                        <tr className="border-t border-gray-200 text-gray-700" title="측정이 있는 달 수로 나눈 한 달 평균">
+                          <td className="px-2 py-1.5">월 평균</td>
+                          {cols.map(c => <td key={c.k} className="px-2 py-1.5 text-right tabular-nums">{activeMonths ? r1(c.v / activeMonths) : 0}</td>)}
+                          <td className="px-2 py-1.5 text-right tabular-nums font-semibold">{activeMonths ? r1(ys.total / activeMonths) : 0}</td>
+                          <td className="px-2 py-1.5 text-right text-[11px] text-gray-400">{activeMonths}개월</td>
+                        </tr>
+                        <tr className="border-t border-gray-200 text-gray-700" title="그 종류를 측정한 날 수로 나눈 하루 평균">
+                          <td className="px-2 py-1.5">일 평균</td>
+                          {cols.map(c => <td key={c.k} className="px-2 py-1.5 text-right tabular-nums">{c.days ? r1(c.v / c.days) : 0}<span className="text-[10px] text-gray-400 ml-0.5">/{c.days}일</span></td>)}
+                          <td className="px-2 py-1.5 text-right tabular-nums font-semibold">{ys.totalDays ? r1(ys.total / ys.totalDays) : 0}</td>
+                          <td className="px-2 py-1.5 text-right text-[11px] text-gray-400">{ys.totalDays}일</td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                    <p className="text-[11px] text-gray-400 mt-2">월 평균은 측정이 있는 달 수로, 일 평균은 그 종류를 측정한 날 수로 나눈 값입니다. 달력 칸의 포인트 칩과 같은 기준(임시일정 포함, 용수 제외)입니다.</p>
                   </div>
                 </div>
               </div>
