@@ -49,7 +49,7 @@ const HATCH = { backgroundImage: 'repeating-linear-gradient(135deg, rgba(22,163,
 const DOW_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
 const DOW = DOW_NAMES;
 // 일별 보기: 달력 표시 설정과 무관하게, 마감기한 없는 기타 업무는 매일, 마감기한이 있는 기타 업무는 마감일까지 계속(미완료면 지난 뒤에도 오늘까지)
-const dayOpts = () => ({ ignoreFlag: true, includeUndated: true, untilDue: true, today: todayStr() });
+const dayOpts = () => ({ ignoreFlag: true, includeUndated: true, untilDue: true });
 const KIND_ORDER = ['daily', 'weekly', 'monthly', ''];
 // 비주기 업무의 세부 구분과 진행 단계 — 적격성평가·청구서는 각자(담당자) 단계를 고르고, 마지막 단계에 이르면 끝난 것으로 본다
 const CAT_LABEL = { qual: '적격성평가', calib: '교정', bill: '청구서' };
