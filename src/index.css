@@ -287,7 +287,8 @@ body {
 @media screen {
   .cal-focus .cal-events > *,
   .cal-focus .cal-pt-chip { opacity: 0.28; filter: blur(1.2px); transition: opacity .15s, filter .15s; }
-  .cal-focus .cal-events > [data-focus='match'] { opacity: 1; filter: none; position: relative; z-index: 1; }
-  .cal-focus-start .cal-events > [data-focus='match'] { box-shadow: 0 0 0 2px #22c55e, 0 2px 6px rgba(34, 197, 94, .35); }
-  .cal-focus-end .cal-events > [data-focus='match'] { box-shadow: 0 0 0 2px #ef4444, 0 2px 6px rgba(239, 68, 68, .35); }
+  .cal-focus .cal-events > [data-focus^='match'] { opacity: 1; filter: none; position: relative; z-index: 1; }
+  .cal-focus .cal-events > [data-focus='match-start'] { box-shadow: 0 0 0 2px #22c55e, 0 2px 6px rgba(34, 197, 94, .35); }
+  .cal-focus .cal-events > [data-focus='match-end'] { box-shadow: 0 0 0 2px #ef4444, 0 2px 6px rgba(239, 68, 68, .35); }
+  .cal-focus .cal-events > [data-focus='match-both'] { box-shadow: 0 0 0 2px #22c55e, 0 0 0 4px #ef4444; }
 }

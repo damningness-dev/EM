@@ -473,7 +473,9 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
   }, [showDoneMarks]);
   // 화면 달력에서 토·일 칸의 폭을 절반으로 줄여 평일 칸을 넓게 보기(인쇄에는 영향 없음 — 인쇄는 인쇄 설정의 가로 비율).
   // 이번 달에 '시작하는'(첫 측정) / '끝나는'(마지막 측정) 일정만 강조하고 나머지는 흐리게 — null이면 평소대로
-  const [focusKind, setFocusKind] = useState(null);
+  // 시작·끝나는 일정 강조는 따로 켜고 끈다(둘 다 켜면 함께 강조)
+  const [focus, setFocus] = useState({ start: false, end: false });
+  const focusOn = focus.start || focus.end;
   const [narrowWeekend, setNarrowWeekend] = useState(() => {
     try { return localStorage.getItem('em-narrow-weekend') === '1'; } catch { return false; }
   });
@@ -2607,7 +2609,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
 
       <div className="flex gap-5">
         {/* Calendar */}
-        <div ref={printAreaRef} className={`flex-1 bg-white rounded-xl border border-gray-200 overflow-hidden min-w-0 print-area ${viewMode === 'calendar' && (focusKind || flashTarget) ? `cal-focus ${focusKind ? `cal-focus-${focusKind}` : 'cal-focus-flash'}` : ''} ${showDoneMarks ? '' : 'hide-done-marks'} ${narrowWeekend ? (weekStart === 'mon' ? 'narrow-weekend-mon' : 'narrow-weekend-sun') : ''}`}>
+        <div ref={printAreaRef} className={`flex-1 bg-white rounded-xl border border-gray-200 overflow-hidden min-w-0 print-area ${viewMode === 'calendar' && (focusOn || flashTarget) ? `cal-focus ${focusOn ? '' : 'cal-focus-flash'}` : ''} ${showDoneMarks ? '' : 'hide-done-marks'} ${narrowWeekend ? (weekStart === 'mon' ? 'narrow-weekend-mon' : 'narrow-weekend-sun') : ''}`}>
           {/* 년/월 표시 + 이전/다음 (달력 테두리 안, 인쇄 시에도 표시) + 우측에 모니터링/교정/AHU
               요약(클릭하면 각각 팝업)을 함께 배치해 별도 줄 없이 한 줄로 보여준다. 요약은
               인쇄 대상이 아니므로 print:hidden. */}
@@ -2631,9 +2633,9 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
               {viewMode === 'calendar' && (
                 <div className="flex flex-col gap-1 w-[5.6rem]">
                   {[['start', '시작 일정', startCount, 'bg-emerald-50 text-emerald-700 border-emerald-300', 'border-l-emerald-500'], ['end', '끝나는 일정', endCount, 'bg-red-50 text-red-700 border-red-300', 'border-l-red-500']].map(([k, label, n, on, bar]) => (
-                    <button key={k} type="button" onClick={() => setFocusKind(v => (v === k ? null : k))}
-                      title={focusKind === k ? '누르면 강조를 끕니다' : `이번 달 ${k === 'start' ? '시작하는(첫 측정)' : '끝나는(마지막 측정)'} 일정만 강조하고 나머지는 흐리게 합니다`}
-                      className={`flex items-center justify-between gap-1 whitespace-nowrap pl-1.5 pr-2 py-0.5 text-[10px] font-semibold rounded border border-l-[3px] transition-colors ${bar} ${focusKind === k ? on : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-50'}`}>
+                    <button key={k} type="button" onClick={() => setFocus(f => ({ ...f, [k]: !f[k] }))}
+                      title={focus[k] ? '누르면 이 강조를 끕니다' : `이번 달 ${k === 'start' ? '시작하는(첫 측정)' : '끝나는(마지막 측정)'} 일정을 강조하고 나머지는 흐리게 합니다 — 시작·끝나는 일정을 함께 켤 수도 있습니다`}
+                      className={`flex items-center justify-between gap-1 whitespace-nowrap pl-1.5 pr-2 py-0.5 text-[10px] font-semibold rounded border border-l-[3px] transition-colors ${bar} ${focus[k] ? on : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-50'}`}>
                       <span>{label}</span><span className="tabular-nums">{n}</span>
                     </button>
                   ))}
@@ -2923,8 +2925,11 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                         return (
                           <div
                             key={`s${i}`}
-                            data-focus={focusKind
-                              ? (!isOther && (focusKind === 'start' ? measurement.isFirst : measurement.isLast) ? 'match' : 'dim')
+                            data-focus={focusOn
+                              ? (() => {
+                                const ms = !isOther && focus.start && measurement.isFirst, me = !isOther && focus.end && measurement.isLast;
+                                return ms && me ? 'match-both' : ms ? 'match-start' : me ? 'match-end' : 'dim';
+                              })()
                               : flashTarget ? (flashTarget.zoneId === zone.id && flashTarget.num === measurement.num ? 'match' : 'dim') : undefined}
                             draggable={!isDone && adminUnlocked}
                             onDragStart={(!isDone && adminUnlocked) ? (e) => {
