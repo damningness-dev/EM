@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { fetchWaterPlan, saveWaterPlanItem, deleteWaterPlanItem, seedWaterPlan, syncAfterChange, fetchZones, fetchHolidays, fetchBlockedDates, fetchScheduleConfig, fetchCompletions, setCompletion, deleteCompletion, upsertZone } from '../lib/api';
-import { buildHolidayMap, setScheduleConfig, getDragBounds } from '../lib/schedule';
+import { fetchWaterPlan, saveWaterPlanItem, deleteWaterPlanItem, seedWaterPlan, syncAfterChange, fetchZones, fetchGroups, fetchHolidays, fetchBlockedDates, fetchScheduleConfig, fetchCompletions, setCompletion, deleteCompletion, upsertZone } from '../lib/api';
+import { buildHolidayMap, setScheduleConfig, getDragBounds, totalCount } from '../lib/schedule';
 import WaterPlanManager from './WaterPlanManager';
+import OrderGroupManager from './OrderGroupManager';
 import CalendarSettingsDialog from './CalendarSettingsDialog';
 import { mergeScheduleConfig, buildZoneOrderRank, buildScheduleByDate, isWaterZone } from '../lib/monitoringDay';
 import { WATER_PLAN_SEED } from '../data/waterPlanSeed';
@@ -24,7 +25,10 @@ export default function WaterPlan({ adminUnlocked }) {
   // 월별 모니터링 일정에서 옮겨 온 용수 구역의 일정(구역별 측정 주기로 계산)과 완료 표시
   const [zoneEv, setZoneEv] = useState({ byDate: {}, done: new Set() });
   const [mgrOpen, setMgrOpen] = useState(false); // 일정 관리 창
-  const [zoneList, setZoneList] = useState([]); // 용수 구역 원본(드래그로 회차를 옮길 때 저장용)
+  const [zoneList, setZoneList] = useState([]);
+  const [allZones, setAllZones] = useState([]); // 모든 구역(일정 관리 창에 넘김 — 창 안에서 용수 구역만 다룬다)
+  const [groups, setGroups] = useState([]); // 일정 관리 창의 폴더(일정그룹)
+  const [ogmOpen, setOgmOpen] = useState(false); // 용수 구역 순서/그룹·측정주기 관리 창 // 용수 구역 원본(드래그로 회차를 옮길 때 저장용)
   const [blocked, setBlocked] = useState([]); // 일정비우기 날짜
   const [alertDlg, setAlertDlg] = useState(null); // { title, message } — 옮길 수 없을 때 알림창
   const [dragOver, setDragOver] = useState(null); // 드래그 중 마우스가 올라간 날짜
@@ -78,7 +82,9 @@ export default function WaterPlan({ adminUnlocked }) {
     }).catch(() => setLoaded(true));
   }
   function loadZones() {
-    Promise.all([fetchZones(), fetchHolidays().catch(() => []), fetchBlockedDates().catch(() => []), fetchScheduleConfig().catch(() => null), fetchCompletions().catch(() => [])]).then(([zones, holDefs, blocked, cfg, comps]) => {
+    Promise.all([fetchZones(), fetchHolidays().catch(() => []), fetchBlockedDates().catch(() => []), fetchScheduleConfig().catch(() => null), fetchCompletions().catch(() => []), fetchGroups().catch(() => [])]).then(([zones, holDefs, blocked, cfg, comps, grps]) => {
+      setAllZones(zones || []);
+      setGroups(Array.isArray(grps) ? grps : []);
       setHolidayDefs(holDefs || []);
       setBlocked(blocked || []);
       setScheduleConfig(mergeScheduleConfig(cfg)); // 일정 계산 함수가 읽는 주기 설정
@@ -106,7 +112,14 @@ export default function WaterPlan({ adminUnlocked }) {
 
   const shown = typeFilter === 'all' ? items : items.filter(it => it.type === typeFilter);
   // 그 날의 일정(직접 입력한 일정 — 옮긴 회차·공휴일 자동 이동 반영)
-  const dayItems = (ds) => occMap[ds] || [];
+  // 측정주기로 계산되는 용수 구역 일정(일정 관리 창에서 등록 — 월별 모니터링 일정과 같은 P1→P2→P3→유지관리 자동 배치)
+  const zoneItemsOn = (ds) => (zoneEv.byDate[ds] || []).map(({ zone, measurement }) => ({
+    id: `z${zone.id}_${measurement.num}`, zoneId: zone.id, num: measurement.num, type: '구역', area: zone.name, label: zone.grade || '구역',
+    points: `${zone.grade ? zone.grade + ' ' : ''}${measurement.num}/${totalCount(zone)}회차${zone.category && zone.category !== '용수' ? ` · ${zone.category}` : ''}`,
+    count: ((zone.points_float || 0) + (zone.points_fall || 0) + (zone.points_surface || 0) + (zone.points_particle || 0)) || 1,
+    repeat: 'once', date: ds, done: zoneEv.done.has(`${zone.id}_${measurement.num}`), measurement,
+  }));
+  const dayItems = (ds) => [...(occMap[ds] || []), ...(typeFilter === 'all' || typeFilter === '구역' ? zoneItemsOn(ds) : [])];
   // 용수 구역 일정 완료/취소(월별 모니터링 일정의 완료 처리와 같은 기록)
   async function toggleZoneDone(it) {
     if (!adminUnlocked) { flash('관리자만 완료 표시를 할 수 있습니다.', true); return; }
@@ -246,6 +259,7 @@ export default function WaterPlan({ adminUnlocked }) {
       <div className="flex items-center gap-3 mb-1 flex-wrap">
         <h1 className="text-2xl font-bold text-gray-800">💧 용수모니터링 일정</h1>
         {adminUnlocked && <button type="button" onClick={() => openDlg(null, sel)} className="px-3 py-1.5 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700">+ 일정 추가</button>}
+        {adminUnlocked && <button type="button" onClick={() => setOgmOpen(true)} className="px-3 py-1.5 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50" title="월별 모니터링 일정의 일정 관리와 같은 창 — 용수 구역의 순서·그룹, 등급별 측정주기(P1·P2·P3·유지관리), 마감 기록">🗂 구역·측정주기 관리</button>}
         <button type="button" onClick={() => setMgrOpen(true)} className="px-3 py-1.5 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50" title="용수 일정을 표로 보고 추가·수정·삭제합니다">⚙ 일정 관리</button>
         <button type="button" onClick={() => setCalSettingsOpen(true)} className="px-3 py-1.5 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50" title="주 시작 요일·공휴일 (월별 모니터링 일정과 같은 설정)">🗓 달력 설정</button>
         {!adminUnlocked && <span className="text-xs text-gray-400">🔒 보기 전용 — 관리자로 로그인하면 일정을 수정할 수 있습니다</span>}
@@ -264,10 +278,10 @@ export default function WaterPlan({ adminUnlocked }) {
         </div>
         <span className="text-xs text-gray-400">이 달 채취 {monthTotal}개</span>
         <div className="ml-auto flex items-center gap-1.5 flex-wrap">
-          {['all', ...WATER_FILTER_KEYS].map(t => (
+          {['all', ...WATER_FILTER_KEYS, ...(zoneList.length ? ['구역'] : [])].map(t => (
             <button key={t} type="button" onClick={() => setTypeFilter(t)}
               className={`px-3 py-1 rounded-full text-xs font-medium border ${typeFilter === t ? 'bg-blue-600 text-white border-blue-600' : 'border-gray-200 text-gray-600 hover:bg-gray-50 bg-white'}`}>
-              {t === 'all' ? '전체' : WATER_TYPES[t].label}
+              {t === 'all' ? '전체' : t === '구역' ? '주기 구역' : WATER_TYPES[t].label}
             </button>
           ))}
         </div>
@@ -280,6 +294,7 @@ export default function WaterPlan({ adminUnlocked }) {
           {['WFI', 'HWFI', 'PW', 'PS', 'UF'].map(t => (
             <span key={t} className={`px-2 py-0.5 rounded border font-medium ${WATER_TYPES[t].chip}`}>{t === 'PW' ? 'PW(정제수)' : t === 'PS' ? 'PS(순수증기)' : t} · {WATER_TYPES[t].pipe}</span>
           ))}
+          {zoneList.length > 0 && <span className={`px-2 py-0.5 rounded border font-medium ${WATER_TYPES['구역'].chip}`} title="구역·측정주기 관리에서 등록한 구역 — 등급(P1~유지관리)별 측정주기로 자동 배치">주기 구역(P1~유지관리) · 청록</span>}
         </div>
       </div>
 
@@ -317,7 +332,7 @@ export default function WaterPlan({ adminUnlocked }) {
                         return (
                         <div key={g.key} title={tip} draggable={adminUnlocked} onDragStart={e => onDragStartItems(e, ds, g.items)} onDragEnd={() => setDragOver(null)}
                           className={`flex items-center justify-between gap-1 px-1 py-0.5 rounded border text-[10px] leading-tight ${adminUnlocked ? 'cursor-grab active:cursor-grabbing' : ''} ${WATER_TYPES[g.type]?.chip || WATER_TYPES['기타'].chip}`}>
-                          <span className="truncate"><b>{WATER_TYPES[g.type]?.label || g.type}</b> {g.area}{moved && <span className="ml-0.5 text-amber-600 font-bold">↪</span>}</span>
+                          <span className="truncate"><b>{g.items[0]?.label || WATER_TYPES[g.type]?.label || g.type}</b> {g.area}{moved && <span className="ml-0.5 text-amber-600 font-bold">↪</span>}</span>
                           <span className="shrink-0 font-semibold tabular-nums">{g.count}</span>
                         </div>
                         );
@@ -347,7 +362,7 @@ export default function WaterPlan({ adminUnlocked }) {
               : selGroups.map(g => (
                 <div key={g.key} className="border-b border-gray-100 last:border-b-0">
                   <div className="px-4 pt-2.5 pb-1 flex items-center gap-2">
-                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${WATER_TYPES[g.type]?.chip || WATER_TYPES['기타'].chip}`}>{WATER_TYPES[g.type]?.label || g.type}</span>
+                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${WATER_TYPES[g.type]?.chip || WATER_TYPES['기타'].chip}`}>{g.items[0]?.label || WATER_TYPES[g.type]?.label || g.type}</span>
                     <span className="text-sm font-semibold text-gray-800">{g.area || '(구역 없음)'}</span>
                     <span className="ml-auto text-xs font-semibold text-gray-500 tabular-nums">{g.count}개</span>
                   </div>
@@ -392,6 +407,12 @@ export default function WaterPlan({ adminUnlocked }) {
         <CalendarSettingsDialog weekStart={weekStart} onChangeWeekStart={changeWeekStart} holidayDefs={holidayDefs} setHolidayDefs={setHolidayDefs}
           year={ym.y} onClose={() => setCalSettingsOpen(false)}
           onChanged={() => { loadZones(); syncAfterChange().catch(() => {}); }} />
+      )}
+      {ogmOpen && (
+        <OrderGroupManager scope="water" zones={allZones} groups={groups} holidayDefs={holidayDefs}
+          // 창 안에서 구역 추가·측정주기 변경은 바로 저장되므로, 닫을 때도 다시 불러온다
+          onClose={() => { setOgmOpen(false); loadZones(); syncAfterChange().catch(() => {}); }}
+          onSaved={(_z, g) => { setGroups(g); loadZones(); syncAfterChange().catch(() => {}); }} />
       )}
       {mgrOpen && (
         <WaterPlanManager items={items} adminUnlocked={adminUnlocked}

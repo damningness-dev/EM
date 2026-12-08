@@ -96,19 +96,32 @@ function ddayColor(n, sel) {
  *  - onClose(): 닫기
  *  - onSaved(updatedZones, updatedGroups): 저장 후 부모 데이터 갱신
  */
-export default function OrderGroupManager({ zones, groups, holidayDefs = [], onClose, onSaved, docked = false }) {
+// scope: 'water' = 용수 구역만(용수모니터링 일정 화면), 'monitoring' = 용수를 뺀 구역(월별 모니터링 일정), 생략 = 전체
+export default function OrderGroupManager({ zones, groups, holidayDefs = [], onClose, onSaved, docked = false, scope }) {
+  const isWaterCat = (cat) => !!cat && getMajorCat(cat) === '용수';
+  const inScope = (z) => (scope === 'water' ? isWaterCat(z.category) : scope === 'monitoring' ? !isWaterCat(z.category) : true);
+  const scopeZones = zones.filter(inScope);
+  const scopeMajors = scope === 'water' ? ['용수'] : scope === 'monitoring' ? MAJOR_CATS.filter(m => m !== '용수') : MAJOR_CATS;
+  const defaultMajor = scopeMajors[0];
+  // 폴더(일정그룹): 용수 화면에서 만든 폴더는 scope:'water'로 표시해 월별 모니터링 쪽과 섞이지 않게 한다
+  const groupInScope = (g) => {
+    const hasWater = (g.zoneIds || []).some(id => { const z = zones.find(x => String(x.id) === String(id)); return z && isWaterCat(z.category); });
+    if (scope === 'water') return g.scope === 'water' || hasWater;
+    if (scope === 'monitoring') return g.scope !== 'water';
+    return true;
+  };
   const [activeTab, setActiveTab] = useState('order'); // 'order' | 'cycle' | 'closed'
   const [modalGroups, setModalGroups] = useState(() =>
-    buildOrderedGroups(zones.filter(z => !z.closed_at)).map(g => ({
+    buildOrderedGroups(scopeZones.filter(z => !z.closed_at)).map(g => ({
       ...g,
       zones: g.zones.map(z => ({ ...z }))
     }))
   );
   const [modalNamedGroups, setModalNamedGroups] = useState(() =>
-    groups.map((g, i) => ({ ...g, zoneIds: [...(g.zoneIds || [])], sort_order: g.sort_order ?? i }))
+    groups.filter(groupInScope).map((g, i) => ({ ...g, zoneIds: [...(g.zoneIds || [])], sort_order: g.sort_order ?? i }))
   );
   // 마감된 구역(구역명 단위) — 순서/그룹 목록에서는 빠지고 "마감 기록" 탭에 남는다.
-  const [closedGroups, setClosedGroups] = useState(() => buildOrderedGroups(zones.filter(z => z.closed_at)));
+  const [closedGroups, setClosedGroups] = useState(() => buildOrderedGroups(scopeZones.filter(z => z.closed_at)));
   const [closeDlg, setCloseDlg] = useState(null); // { group, date, note }
   const [closedBusy, setClosedBusy] = useState(false);
   const [closedConfirm, setClosedConfirm] = useState(null); // { type: 'restore'|'delete', group }
@@ -135,7 +148,7 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
   // 새 구역 추가 폼
   const [showAddZone, setShowAddZone] = useState(false);
   const [addZoneName, setAddZoneName] = useState('');
-  const [addZoneCategory, setAddZoneCategory] = useState('공조');
+  const [addZoneCategory, setAddZoneCategory] = useState(scopeMajors[0]);
   const [addZoneGrade, setAddZoneGrade] = useState('P1');
   const [addZoneCleanGrade, setAddZoneCleanGrade] = useState('A');
   // 폴더 이름 편집
@@ -160,8 +173,8 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
   const [folderContextMenuStyle, setFolderContextMenuStyle] = useState(null);
   // 측정주기 설정 (대분류 → 소분류 2단계)
   const [cycleConfig, setCycleConfig] = useState(() => getScheduleConfig());
-  const [cycleMajorTab, setCycleMajorTab] = useState('공조'); // 선택된 대분류
-  const [cycleCatTab, setCycleCatTab] = useState('공조');     // 선택된 분류(대분류 자신 또는 소분류)
+  const [cycleMajorTab, setCycleMajorTab] = useState(scopeMajors[0]); // 선택된 대분류
+  const [cycleCatTab, setCycleCatTab] = useState(scopeMajors[0]);     // 선택된 분류(대분류 자신 또는 소분류)
   const [newCatName, setNewCatName] = useState('');
   const [renameCatName, setRenameCatName] = useState('');    // 소분류 이름 변경 입력
   // 컬럼 순서 / 너비 (localStorage 영속)
@@ -186,7 +199,8 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
   const dragOffset = useRef(null);
   const listRef = useRef(null);
 
-  const categories = useMemo(() => Object.keys(cycleConfig), [cycleConfig]);
+  // 구역 분류 후보 — 이 창의 범위(용수/모니터링)에 맞는 분류만
+  const categories = useMemo(() => Object.keys(cycleConfig).filter(c => (scope === 'water' ? getMajorCat(c, cycleConfig) === '용수' : scope === 'monitoring' ? getMajorCat(c, cycleConfig) !== '용수' : true)), [cycleConfig, scope]);
 
   // 측정주기 설정 동기화
   useEffect(() => {
@@ -194,11 +208,11 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
       if (cfg) {
         setScheduleConfig(cfg);
         setCycleConfig(cfg);
-        setCycleMajorTab('공조');
-        setCycleCatTab('공조');
+        setCycleMajorTab(defaultMajor);
+        setCycleCatTab(defaultMajor);
       }
     }).catch(() => {});
-  }, []);
+  }, [defaultMajor]);
 
   // 소분류 선택 시 이름변경 입력값 동기화
   useEffect(() => {
@@ -348,7 +362,7 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
     const name = newFolderName.trim();
     if (!name) return;
     try {
-      const saved = await upsertGroup({ name, zoneIds: [], sort_order: modalNamedGroups.length });
+      const saved = await upsertGroup({ name, zoneIds: [], sort_order: modalNamedGroups.length, ...(scope === 'water' ? { scope: 'water' } : {}) });
       setModalNamedGroups(prev => [...prev, saved]);
       setNewFolderName('');
       setShowNewFolder(false);
@@ -725,7 +739,9 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
       const updatedZones = zones
         .map(z => zoneUpdates.find(u => u.id === z.id) || z)
         .concat(zoneUpdates.filter(u => !zones.find(z => z.id === u.id)));
-      onSaved?.(updatedZones, modalNamedGroups);
+      // 이 창에서 다루지 않은 폴더(다른 범위)는 그대로 두고 합쳐서 돌려준다
+      const updatedGroups = groups.map(g => modalNamedGroups.find(m => m.id === g.id) || g).concat(modalNamedGroups.filter(m => !groups.find(g => g.id === m.id)));
+      onSaved?.(updatedZones, updatedGroups);
       onClose?.();
     } catch (e) {
       setError('저장 실패: ' + e.message);
@@ -1015,7 +1031,7 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
               <rect width="16" height="10" rx="1.5" fill="#fbbf24" y="2.5" />
               <rect width="7" height="2.5" fill="#f59e0b" y="0.5" x="0.5" rx="1" />
             </svg>
-            <span className="font-semibold text-sm">구역 순서 / 그룹 · 측정주기 관리</span>
+            <span className="font-semibold text-sm">{scope === 'water' ? '용수 구역 순서 / 그룹 · 측정주기 관리' : '구역 순서 / 그룹 · 측정주기 관리'}</span>
           </div>
           <button onClick={onClose} className="w-7 h-7 flex items-center justify-center rounded hover:bg-white/20 text-gray-400 hover:text-white text-sm transition-colors" style={docked ? { WebkitAppRegion: 'no-drag' } : {}}>✕</button>
         </div>
@@ -1563,7 +1579,7 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
             {/* 대분류 탭 (고정 4종) */}
             <div className="flex items-center gap-1.5 px-4 pt-2.5 pb-1.5 border-b border-gray-50 shrink-0 flex-wrap">
               <span className="text-[11px] text-gray-400 mr-1">대분류</span>
-              {MAJOR_CATS.map(m => (
+              {scopeMajors.map(m => (
                 <button key={m} onClick={() => { setCycleMajorTab(m); setCycleCatTab(m); }}
                   className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors ${cycleMajorTab === m ? 'bg-indigo-600 text-white' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}`}
                 >{m}</button>

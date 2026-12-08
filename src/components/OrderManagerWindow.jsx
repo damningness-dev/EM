@@ -49,6 +49,7 @@ export default function OrderManagerWindow() {
     <div className="h-screen w-screen bg-white overflow-hidden">
       <OrderGroupManager
         docked
+        scope="monitoring"
         zones={data.zones}
         groups={data.groups}
         holidayDefs={data.holidayDefs}

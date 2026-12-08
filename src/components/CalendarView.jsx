@@ -2397,6 +2397,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
       {/* 순서/그룹 · 측정주기 관리 팝업 */}
       {showOrderManager && (
         <OrderGroupManager
+          scope="monitoring"
           zones={zones}
           groups={groups}
           holidayDefs={holidayDefs}
