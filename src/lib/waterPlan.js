@@ -99,11 +99,20 @@ export function buildOccurrenceMap(items, from, to, avoid = {}) {
 }
 
 // 같은 종류·구역끼리 묶어 개수를 합친다(달력 칸에 짧게 보여주기 위함)
+// 단, 구역 이름이 없거나 종류 이름과 같은 일정(예: PS 일정은 구역이 'PS')은 묶을 기준이 없으므로 한 건씩 따로 보여주고,
+// 이름 대신 첫 사용점 번호(+외 N개)로 구분한다.
 export function groupItems(list) {
   const map = new Map();
   for (const it of list) {
-    const key = `${it.type}|${it.area || ''}`;
-    const g = map.get(key) || { key, type: it.type, area: it.area || '', count: 0, items: [] };
+    const area = it.area || '';
+    const solo = !area || area === it.type;
+    const key = solo ? `${it.type}|#${it.id}|${it._base || it.date || ''}` : `${it.type}|${area}`;
+    let label = area;
+    if (solo) {
+      const pts = String(it.points || '').split(',').map(x => x.trim()).filter(Boolean); // 쉼표로 나눈다('D PS-01'처럼 띄어쓴 번호도 하나로)
+      label = pts.length ? `${pts[0]}${pts.length > 1 ? ` 외 ${pts.length - 1}` : ''}` : (area || '—');
+    }
+    const g = map.get(key) || { key, type: it.type, area: label, count: 0, items: [] };
     g.count += Number(it.count) || 0; g.items.push(it); map.set(key, g);
   }
   return [...map.values()].sort((x, y) => WATER_FILTER_KEYS.indexOf(x.type) - WATER_FILTER_KEYS.indexOf(y.type));
