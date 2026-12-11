@@ -1596,6 +1596,28 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
     }
   }
 
+  // 임시일정 날짜 옮기기 — 달력 칸이나 오른쪽 목록에서 끌어다 놓는다(초안 — "일정 저장하기"를 눌러야 반영)
+  // 임시일정은 측정주기가 없으므로 어느 날짜로든 옮길 수 있고, 일정비우기로 지정한 날만 막는다.
+  function moveTempSchedule(tempId, toDate) {
+    if (!requireAdmin()) return;
+    const t = tempSchedules.find(x => String(x.id) === String(tempId));
+    if (!t || t.date === toDate) return;
+    if (t.done) { showError('완료된 임시 일정은 옮길 수 없습니다.'); return; }
+    if (blockedDates.has(toDate)) { showError('일정비우기가 체크되어있습니다'); return; }
+    setTempSchedules(prev => prev.map(x => (x.id === t.id ? { ...x, date: toDate } : x)));
+    logChange(`임시일정 이동: ${t.name} (${t.date} → ${toDate})`);
+    showSuccess(`임시 일정 "${t.name}"을(를) ${toDate}로 옮겼습니다. "일정 저장하기"를 눌러야 반영됩니다.`);
+  }
+  const tempDragProps = (t, fromDateStr) => (adminUnlocked && !t.done ? {
+    draggable: true,
+    onDragStart: (e) => {
+      e.stopPropagation(); setHoverTip(null);
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', JSON.stringify({ tempId: t.id, fromDateStr }));
+    },
+    onDragEnd: () => setDragOverDay(null),
+  } : {});
+
   // 임시일정 완료 처리 토글 (초안 — 저장하기 전까지는 로컬 상태만 변경, 나머지 임시일정
   // 수정과 동일한 방식)
   function toggleTempDone(t) {
@@ -2806,6 +2828,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                       try {
                         const data = JSON.parse(e.dataTransfer.getData('text/plain'));
                         if (data.zoneId !== undefined) handleDropOnDay(dateStr, data);
+                        else if (data.tempId !== undefined) moveTempSchedule(data.tempId, dateStr);
                       } catch {}
                     }}
                     className={`cal-day group min-h-28 p-1.5 cursor-pointer transition-colors
@@ -2942,8 +2965,9 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                         <div
                           key={`t${i}`}
                           onClick={(e) => e.stopPropagation()}
-                          className={`text-xs px-1 py-0.5 rounded truncate bg-orange-50 border border-orange-200 text-orange-600 ${t.done ? 'cal-done line-through opacity-60' : ''}`}
-                          title={`${t.name}[임시]${t.done ? ' [완료]' : ''}`}
+                          {...tempDragProps(t, dateStr)}
+                          className={`text-xs px-1 py-0.5 rounded truncate bg-orange-50 border border-orange-200 text-orange-600 ${t.done ? 'cal-done line-through opacity-60' : adminUnlocked ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                          title={`${t.name}[임시]${t.done ? ' [완료]' : adminUnlocked ? ' · 끌어서 다른 날짜로 옮길 수 있습니다' : ''}`}
                         >{t.name}[임시]</div>
                       ))}
                       {schedEvts.map(({ zone, measurement }, i) => {
@@ -3219,7 +3243,8 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                   </div>
                   <div className="divide-y divide-gray-50">
                     {selectedTempEvents.map(t => (
-                      <div key={t.id} className="px-4 py-2.5">
+                      <div key={t.id} className={`px-4 py-2.5 ${adminUnlocked && !t.done ? 'cursor-grab active:cursor-grabbing' : ''}`} {...tempDragProps(t, selectedDay)}
+                        title={adminUnlocked && !t.done ? '끌어서 달력의 다른 날짜로 옮길 수 있습니다' : undefined}>
                         <div className="flex items-center justify-between gap-1 mb-1">
                           <div className="flex items-center gap-1">
                             <span className="text-xs font-medium px-1.5 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-600">임시</span>
