@@ -3308,7 +3308,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                             {t.points_float > 0 && <span className="text-[10px] bg-blue-50 text-blue-600 px-1 py-0.5 rounded whitespace-nowrap">부{t.points_float}</span>}
                             {t.points_fall > 0 && <span className="text-[10px] bg-orange-50 text-orange-600 px-1 py-0.5 rounded whitespace-nowrap">낙{t.points_fall}</span>}
                             {t.points_surface > 0 && <span className="text-[10px] bg-green-50 text-green-600 px-1 py-0.5 rounded whitespace-nowrap">표{t.points_surface}</span>}
-                            {t.points_particle > 0 && <span className="text-[10px] bg-purple-50 text-purple-600 px-1 py-0.5 rounded whitespace-nowrap">입자{t.points_particle}</span>}
+                            {t.points_particle > 0 && <span className="text-[10px] bg-pink-50 text-pink-600 px-1 py-0.5 rounded whitespace-nowrap">입자{t.points_particle}</span>}
                           </div>
                         ) : null}
                       </div>
@@ -3408,7 +3408,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                           {(zone.points_surface || zone.points_float || zone.points_fall || zone.points_particle) ? (
                             <div className="flex gap-1 mt-1 flex-nowrap justify-start">
                               {isCombinedCat(zone.category, scheduleConfig) ? (
-                                <span className="text-[10px] bg-purple-100 text-purple-700 px-1 py-0.5 rounded font-medium">
+                                <span className={`text-[10px] px-1 py-0.5 rounded font-medium ${({ '질소가스': 'bg-purple-100 text-purple-700', '압축공기': 'bg-yellow-100 text-yellow-700', '용수': 'bg-teal-100 text-teal-700' })[getMajorCat(zone.category, scheduleConfig)] || 'bg-gray-100 text-gray-700'}`}>
                                   {({ '질소가스': '질소', '압축공기': '압축' }[getMajorCat(zone.category, scheduleConfig)]) || getMajorCat(zone.category, scheduleConfig)} {zone.points_float || 0}
                                 </span>
                               ) : (
@@ -3730,7 +3730,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
           { k: 'p', name: '부유입자', v: zone.points_particle, cls: 'bg-pink-500/20 text-pink-200 border-pink-400/40' },
         ].filter(b => (b.v || 0) > 0);
         const ptRow2 = combined && (zone.points_float || 0) > 0
-          ? [{ k: 'c', name: majorShort[major] || major, v: zone.points_float, cls: 'bg-purple-500/20 text-purple-200 border-purple-400/40' }]
+          ? [{ k: 'c', name: majorShort[major] || major, v: zone.points_float, cls: ({ '질소가스': 'bg-purple-500/20 text-purple-200 border-purple-400/40', '압축공기': 'bg-yellow-500/20 text-yellow-200 border-yellow-400/40', '용수': 'bg-teal-500/20 text-teal-200 border-teal-400/40' })[major] || 'bg-gray-500/20 text-gray-200 border-gray-400/40' }]
           : [];
         const hasPtBadges = ptRow1.length + ptRow2.length > 0;
         const flags = [
