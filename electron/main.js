@@ -3266,8 +3266,16 @@ function registerHandlers() {
     const data = loadData();
     if (zone.id) {
       const idx = data.zones.findIndex(z => z.id === zone.id);
-      if (idx >= 0) data.zones[idx] = zone;
-      else data.zones.push(zone);
+      if (idx >= 0) {
+        // 마감 정보는 보낸 쪽이 직접 다룰 때만 바꾼다 — 마감하기 전 내용을 들고 있던 화면(저장 안 한 일정 초안 등)이
+        // 저장하면서 closed_at 없이 보내도 마감이 풀리지 않게 한다. 마감 취소는 closed_at: null을 명시해서 보낸다.
+        const prev = data.zones[idx];
+        if (prev?.closed_at && !Object.prototype.hasOwnProperty.call(zone, 'closed_at')) {
+          zone = { ...zone, closed_at: prev.closed_at, closed_note: prev.closed_note, closed_on: prev.closed_on };
+        }
+        if (zone.closed_at === null) { zone = { ...zone }; delete zone.closed_at; delete zone.closed_note; delete zone.closed_on; }
+        data.zones[idx] = zone;
+      } else data.zones.push(zone);
     } else {
       zone.id = newId();
       data.zones.push(zone);

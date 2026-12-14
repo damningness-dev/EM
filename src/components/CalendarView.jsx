@@ -735,7 +735,30 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
       }
       setTodos(tds);
       if (changeLogRef.current.length > 0) {
-        showError('저장하지 않은 일정 변경사항이 있어 외부 변경 내용을 반영하지 않았습니다. 저장하거나 되돌린 뒤 새로고침하세요.');
+        // 저장 안 한 일정 초안은 지키되, 다른 창에서 한 마감/마감 취소만은 바로 반영한다 — 안 그러면 초안에 남은
+        // 마감 전 구역이 "일정 저장하기" 때 그대로 저장돼 마감이 풀리고 일정에 다시 나타났다.
+        const freshById = new Map(zns.map(z => [z.id, z]));
+        const CK = ['closed_at', 'closed_note', 'closed_on'];
+        const withClosed = (z) => {
+          const f = freshById.get(z?.id);
+          if (!z || !f || (f.closed_at || '') === (z.closed_at || '')) return z;
+          const n = { ...z };
+          CK.forEach(k => { if (f[k] == null) delete n[k]; else n[k] = f[k]; });
+          return n;
+        };
+        const snap = savedSnapshotRef.current;
+        if (snap) {
+          const snapById = new Map(snap.zones.map(z => [z.id, z]));
+          const nextState = [], nextSnap = new Map();
+          zones.forEach(z => {
+            const sz = snapById.get(z.id);
+            if (sz === z) { const n = withClosed(z); nextState.push(n); nextSnap.set(z.id, n); } // 초안 없는 구역: 같은 객체 유지
+            else { nextState.push(withClosed(z)); if (sz) nextSnap.set(z.id, withClosed(sz)); }
+          });
+          setZones(nextState);
+          savedSnapshotRef.current = { ...snap, zones: snap.zones.map(z => nextSnap.get(z.id) || z) };
+        }
+        showError('저장하지 않은 일정 변경사항이 있어 외부 변경 내용을 반영하지 않았습니다(마감 변경만 반영). 저장하거나 되돌린 뒤 새로고침하세요.');
         return;
       }
       const blockedSet = new Set(blocked || []);

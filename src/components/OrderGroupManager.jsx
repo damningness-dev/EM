@@ -657,7 +657,10 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
       const saved = [];
       for (const zone of group.zones) {
         const { closed_at, closed_note, closed_on, ...rest } = zone; // eslint-disable-line no-unused-vars
-        saved.push(await upsertZone(rest));
+        // closed_at: null을 명시해야 저장 쪽에서 마감을 푼다(없이 보내면 기존 마감을 지킨다)
+        const r = await upsertZone({ ...rest, closed_at: null, closed_note: null, closed_on: null });
+        const { closed_at: _a, closed_note: _b, closed_on: _c, ...clean } = r || rest; // eslint-disable-line no-unused-vars
+        saved.push(clean);
       }
       setClosedGroups(prev => prev.filter(g => g.key !== group.key));
       setModalGroups(prev => [...prev, { ...group, zones: saved }]);
