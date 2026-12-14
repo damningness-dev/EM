@@ -62,6 +62,7 @@ export default function ZoneStatus({ year, onYearChange, onJumpToSchedule }) {
   const [search, setSearch] = useState('');
   const [gradeFilter, setGradeFilter] = useState('all');
   const [expanded, setExpanded] = useState(new Set());
+  const [statusTab, setStatusTab] = useState('active'); // 'active' 진행 중 | 'closed' 마감(모든 등급이 마감된 구역)
   const [namedGroups, setNamedGroups] = useState([]); // 일정 관리의 그룹(폴더) { id, name, zoneIds, sort_order }
   // 그룹화 방식: 'none'(구역 목록 그대로) | 'category'(분류별) | 'folder'(일정 관리에서 만든 그룹별)
   const [groupBy, setGroupBy] = useState(() => { try { return localStorage.getItem('em-zonestatus-groupby') || 'none'; } catch { return 'none'; } });
@@ -93,11 +94,21 @@ export default function ZoneStatus({ year, onYearChange, onJumpToSchedule }) {
     });
     Object.values(map).forEach(g => g.zones.sort((a, b) => (GRADE_PRIORITY[b.grade] || 0) - (GRADE_PRIORITY[a.grade] || 0)));
     let arr = Object.values(map);
+    // 마감 탭: 모든 등급이 마감된 구역만 / 진행 탭: 그 밖의 구역
+    arr = arr.filter(g => (statusTab === 'closed') === (g.zones.length > 0 && g.zones.every(z => z.closed_at)));
     if (search) arr = arr.filter(g => g.name.toLowerCase().includes(search.toLowerCase()));
     if (gradeFilter !== 'all') arr = arr.filter(g => g.zones.some(z => z.grade === gradeFilter));
     arr.sort((a, b) => (Math.min(...a.zones.map(z => z.sort_order ?? 1e9)) - Math.min(...b.zones.map(z => z.sort_order ?? 1e9))) || a.name.localeCompare(b.name));
     return arr;
-  }, [zones, search, gradeFilter]);
+  }, [zones, search, gradeFilter, statusTab]);
+  // 탭에 보여줄 구역 수(검색·등급 필터와 관계없이)
+  const tabCounts = useMemo(() => {
+    const map = {};
+    zones.forEach(z => { (map[`${z.category}|||${z.name}`] ||= []).push(z); });
+    const all = Object.values(map);
+    const closed = all.filter(zs => zs.every(z => z.closed_at)).length;
+    return { active: all.length - closed, closed };
+  }, [zones]);
 
   const todayMid = useMemo(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }, []);
 
@@ -258,6 +269,15 @@ export default function ZoneStatus({ year, onYearChange, onJumpToSchedule }) {
           ))}
         </div>
       </div>
+      <div className="flex items-center gap-1 border-b border-gray-200">
+        {[['active', '진행 중', tabCounts.active], ['closed', '📁 마감', tabCounts.closed]].map(([k, label, n]) => (
+          <button key={k} type="button" onClick={() => { setStatusTab(k); setExpanded(new Set()); }}
+            className={`px-4 py-2 text-sm font-semibold border-b-2 -mb-px ${statusTab === k ? 'border-blue-600 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
+            {label} <span className="text-xs font-normal text-gray-400">{n}</span>
+          </button>
+        ))}
+        {statusTab === 'closed' && <span className="ml-2 text-xs text-gray-400">모든 등급이 마감된 구역입니다(마감일까지의 지난 일정만 남아 있음).</span>}
+      </div>
       <p className="text-xs text-gray-400">구역을 클릭하면 계획된 측정 일정(몇 회차가 언제인지)을 한눈에 볼 수 있습니다.</p>
 
       <div className="space-y-2">
@@ -276,7 +296,7 @@ export default function ZoneStatus({ year, onYearChange, onJumpToSchedule }) {
             </div>
           );
         })}
-        {groups.length === 0 && <div className="text-center py-10 text-sm text-gray-400">구역이 없습니다.</div>}
+        {groups.length === 0 && <div className="text-center py-10 text-sm text-gray-400">{statusTab === 'closed' ? '마감된 구역이 없습니다.' : '구역이 없습니다.'}</div>}
       </div>
     </div>
   );
