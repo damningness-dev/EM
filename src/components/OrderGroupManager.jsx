@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
-import { upsertZone, deleteZone, upsertGroup, deleteGroup, fetchScheduleConfig, saveScheduleConfig } from '../lib/api';
+import { upsertZone, deleteZone, upsertGroup, deleteGroup, fetchScheduleConfig, saveScheduleConfig, scanDeletedZones, restoreDeletedZones } from '../lib/api';
 import { GRADE_PRIORITY, DEFAULT_SCHEDULE_SPECS, setScheduleConfig, getScheduleConfig, buildHolidayMap, computeCascadeSchedules, calcMeasurements, calcEndDate, computePhaseCount, totalCount, UNIT_DAYS, MAJOR_CATS, getMajorCat, isCombinedCat } from '../lib/schedule';
 import { GRADE_COLORS, CLEAN_GRADES, CLEAN_GRADE_COLORS } from '../data/initialData';
 
@@ -612,6 +612,38 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
   // 구역명(그룹) 단위로 마감한다: 마감일까지의 지나간 측정은 그대로 남기고(달력·간트·구역별 현황 모두),
   // 그 뒤의 앞으로 일정은 만들지 않는다(zone.closed_at — calcMeasurements가 처리). 마감한 구역은 이 목록에서
   // 빠져 "마감 기록" 탭에 남고, 거기서 다시 열거나 완전히 지울 수 있다.
+  // 삭제한 구역 되살리기 창: { loading, error, list: [...], sel: Set, busy }
+  const [revive, setRevive] = useState(null);
+  async function openRevive() {
+    setRevive({ loading: true, list: [], sel: new Set() });
+    try {
+      const r = await scanDeletedZones({ maxRevisions: 30 });
+      if (!r?.ok) { setRevive({ loading: false, error: r?.error || '찾지 못했습니다', list: [], sel: new Set() }); return; }
+      const list = (r.candidates || []).filter(c => (scope === 'water' ? isWaterCat(c.category) : scope === 'monitoring' ? !isWaterCat(c.category) : true));
+      setRevive({ loading: false, list, revisions: r.revisions, sel: new Set() });
+    } catch (e) { setRevive({ loading: false, error: e.message, list: [], sel: new Set() }); }
+  }
+  async function doRevive() {
+    if (!revive?.sel?.size) return;
+    setRevive(v => ({ ...v, busy: true }));
+    try {
+      const r = await restoreDeletedZones([...revive.sel]);
+      if (!r?.ok) { setRevive(v => ({ ...v, busy: false, error: r?.error || '되살리지 못했습니다' })); return; }
+      const restored = r.restored || [];
+      const closed = restored.filter(z => z.closed_at), open = restored.filter(z => !z.closed_at);
+      if (closed.length) setClosedGroups(prev => buildOrderedGroups([...prev.flatMap(g => g.zones), ...closed]));
+      if (open.length) setModalGroups(prev => {
+        const next = prev.map(g => ({ ...g, zones: [...g.zones] }));
+        buildOrderedGroups(open).forEach(ng => {
+          const i = next.findIndex(g => g.key === ng.key);
+          if (i >= 0) next[i].zones.push(...ng.zones.map(z => ({ ...z }))); else next.push({ ...ng, zones: ng.zones.map(z => ({ ...z })) });
+        });
+        return next;
+      });
+      notifyChanged();
+      setRevive(null);
+    } catch (e) { setRevive(v => ({ ...v, busy: false, error: e.message })); }
+  }
   function notifyChanged() { try { window.electronAPI?.notifyDataChanged?.(); } catch { /* ignore */ } }
   function openCloseDialog(group) {
     const t = new Date();
@@ -641,7 +673,13 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
         saved.push(await upsertZone({ ...zone, ...(localEdits[zone.id] || {}), closed_at: date, closed_note: note.trim(), closed_on: now }));
       }
       setModalGroups(prev => prev.filter(g => g.key !== group.key));
-      setClosedGroups(prev => [...prev, { ...group, zones: saved }]);
+      // 같은 구역(분류+이름)의 마감 기록이 이미 있으면 그 카드에 합친다 — 따로 추가하면 같은 카드가 두 개 생기고,
+      // 그중 하나를 '기록 삭제'하면 화면에서는 둘 다 사라지는 문제가 있었다
+      setClosedGroups(prev => {
+        const i = prev.findIndex(g => g.key === group.key);
+        if (i < 0) return [...prev, { ...group, zones: saved }];
+        return prev.map((g, j) => (j === i ? { ...g, zones: [...g.zones.filter(z => !saved.some(x => x.id === z.id)), ...saved] } : g));
+      });
       setLocalEdits(prev => { const next = { ...prev }; group.zones.forEach(z => { delete next[z.id]; }); return next; });
       setModalSelectedIdx(null);
       setCloseDlg(null);
@@ -1536,6 +1574,8 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
             <p className="px-4 pt-3 pb-2 text-[11px] text-gray-400 shrink-0 leading-relaxed">
               마감한 일정의 기록입니다. 마감일까지의 지난 일정은 달력·간트차트·구역별 현황에 그대로 남아 있고, 마감일 이후의 앞으로 일정만 없어졌습니다.
               잘못 마감했으면 "마감 취소"로 다시 열 수 있습니다.
+              <button type="button" onClick={openRevive} className="ml-2 px-2 py-0.5 text-[11px] font-medium text-red-600 border border-red-200 rounded hover:bg-red-50"
+                title="실수로 지운 구역(마감 기록 삭제·등급 삭제)을 공유 데이터의 예전 기록에서 찾아 되살립니다">🗑 삭제한 구역 되살리기</button>
             </p>
             <div className="flex-1 overflow-auto px-4 pb-4 space-y-2">
               {closedGroups.length === 0 && <p className="text-sm text-gray-400 py-10 text-center">마감한 일정이 없습니다. 순서 / 그룹 탭의 각 구역 오른쪽 [마감] 버튼으로 마감하세요.</p>}
@@ -1830,13 +1870,55 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
           </div>
         );
       })()}
+      {revive && (
+        <div className="fixed inset-0 z-[700] flex items-center justify-center bg-black/40" onClick={() => !revive.busy && setRevive(null)} style={{ pointerEvents: 'auto' }}>
+          <div className="bg-white rounded-2xl shadow-2xl w-[34rem] max-w-[95vw] max-h-[80vh] flex flex-col" onClick={e => e.stopPropagation()}>
+            <div className="px-5 pt-4 pb-2">
+              <h3 className="text-base font-bold text-gray-900">🗑 삭제한 구역 되살리기</h3>
+              <p className="text-[11px] text-gray-400 mt-0.5">공유 데이터의 최근 수정 기록{revive.revisions ? ` ${revive.revisions}개` : ''}에서, 지금은 없는 구역을 찾았습니다. 되살리면 측정 데이터·완료 표시·일정그룹도 함께 돌아옵니다.</p>
+            </div>
+            <div className="flex-1 overflow-y-auto px-5 pb-2">
+              {revive.loading ? <p className="py-6 text-sm text-gray-400 text-center">예전 기록을 찾는 중… (수십 초 걸릴 수 있습니다)</p>
+                : revive.error ? <p className="py-6 text-sm text-red-500 text-center">{revive.error}</p>
+                : revive.list.length === 0 ? <p className="py-6 text-sm text-gray-400 text-center">되살릴 구역이 없습니다.</p>
+                : revive.list.map(c => {
+                  const on = revive.sel.has(c.id);
+                  return (
+                    <label key={c.id} className={`flex items-start gap-2 px-3 py-2 mb-1.5 rounded-lg border cursor-pointer ${on ? 'border-blue-400 bg-blue-50' : 'border-gray-200 hover:bg-gray-50'}`}>
+                      <input type="checkbox" checked={on} className="mt-1" onChange={() => setRevive(v => { const sel = new Set(v.sel); if (sel.has(c.id)) sel.delete(c.id); else sel.add(c.id); return { ...v, sel }; })} />
+                      <div className="flex-1 min-w-0 text-sm">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <b className="text-gray-800">{c.name}</b>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-600">{c.category}</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold">{c.grade}</span>
+                          {c.closed_at && <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600">마감 {c.closed_at}</span>}
+                        </div>
+                        <div className="text-[11px] text-gray-400 mt-0.5">
+                          시작 {c.schedule_start || '—'} · 측정 데이터 {c.mdCount}건{c.hasCompletions ? ' · 완료 표시 있음' : ''} · 마지막으로 있던 기록 {String(c.at).slice(0, 16).replace('T', ' ')}
+                          {c.closed_note && <span className="block">📝 {c.closed_note}</span>}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+            </div>
+            <div className="px-5 py-3 border-t border-gray-100 flex gap-2 justify-end">
+              <button onClick={() => setRevive(null)} disabled={revive.busy} className="px-3 py-1.5 text-sm text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200">닫기</button>
+              <button onClick={doRevive} disabled={!revive.sel?.size || revive.busy} className="px-3 py-1.5 text-sm font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-40">
+                {revive.busy ? '되살리는 중…' : `선택한 ${revive.sel?.size || 0}개 되살리기`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {closedConfirm && (
         <div className="fixed inset-0 z-[700] flex items-center justify-center bg-black/40" onClick={() => setClosedConfirm(null)} style={{ pointerEvents: 'auto' }}>
           <div className="bg-white rounded-2xl shadow-2xl w-80 p-5" onClick={e => e.stopPropagation()}>
             <p className="text-sm text-gray-800 mb-4">
               {closedConfirm.type === 'restore'
                 ? <>“{closedConfirm.group.name}” 마감을 취소하고 다시 진행 일정으로 되돌릴까요? 마감으로 없어졌던 앞으로 일정이 다시 계산됩니다.</>
-                : <>“{closedConfirm.group.name}” 마감 기록을 완전히 삭제할까요? 지난 일정도 함께 사라지며 되돌릴 수 없습니다.</>}
+                : <>“{closedConfirm.group.name}” 마감 기록을 완전히 삭제할까요? 이 구역({closedConfirm.group.zones.map(z => z.grade).join('·')})과 지난 일정·측정 데이터가 함께 지워집니다. (잘못 지웠으면 '삭제한 구역 되살리기'로 공유 기록에서 되살릴 수 있습니다)</>}
             </p>
             <div className="flex gap-2 justify-end">
               <button onClick={() => setClosedConfirm(null)} className="px-3 py-1.5 text-sm text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200">취소</button>

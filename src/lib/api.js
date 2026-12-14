@@ -85,6 +85,13 @@ export async function fetchZones() {
   return api.invoke('zones:getAll');
 }
 
+// 삭제한 구역 되살리기 — 공유 Gist의 예전 기록에서 찾아(scan) 고른 것만 되살린다(restore)
+export async function scanDeletedZones(opts = {}) {
+  return api.invoke('zones:scanDeleted', opts);
+}
+export async function restoreDeletedZones(ids) {
+  return api.invoke('zones:restoreDeleted', { ids });
+}
 export async function upsertZone(zone) {
   return api.invoke('zones:upsert', zone);
 }

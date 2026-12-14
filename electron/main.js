@@ -3284,6 +3284,73 @@ function registerHandlers() {
     return zone;
   });
 
+  // ── 삭제한 구역 되살리기 ──
+  // 공유 Gist는 올릴 때마다 이전 내용이 '수정 기록(revision)'으로 남는다. 최근 기록을 거꾸로 훑어서, 지금 데이터에는 없는데
+  // 예전 기록에는 있던 구역을(가장 최근 모습으로) 찾아 준다. 측정 데이터(monitoringData)와 일정그룹 소속도 함께 되살린다.
+  // 완료 표시는 구역 id로 연결돼 있어 지우지 않았으므로 같은 id로 되살리면 그대로 다시 붙는다.
+  let deletedZoneScan = null; // { candidates: Map(id → { zone, md, groupIds, at }) }
+  async function gistRevisionData(gistId, token, sha) {
+    const r = await ghRequest('GET', `https://api.github.com/gists/${gistId}/${sha}`, { token: token || undefined });
+    const file = r.json?.files?.[GIST_FILE];
+    if (!file) return null;
+    let content = file.content;
+    if (file.truncated && file.raw_url) {
+      const res = await httpGet(file.raw_url);
+      if (res.statusCode !== 200) { res.resume(); return null; }
+      content = await new Promise((resolve, reject) => { const ch = []; res.on('data', c => ch.push(c)); res.on('end', () => resolve(Buffer.concat(ch).toString('utf-8'))); res.on('error', reject); });
+    }
+    try { return JSON.parse(content); } catch { return null; }
+  }
+  ipcMain.handle('zones:scanDeleted', async (_e, { maxRevisions = 30 } = {}) => {
+    const cfg = loadSyncConfig();
+    if (!cfg.gistId) return { ok: false, error: '공유(Gist) 설정이 없어 예전 기록을 찾을 수 없습니다' };
+    const token = effectiveToken(cfg);
+    try {
+      const list = await ghRequest('GET', `https://api.github.com/gists/${cfg.gistId}/commits?per_page=${Math.min(100, maxRevisions)}`, { token: token || undefined });
+      const commits = Array.isArray(list.json) ? list.json.slice(0, maxRevisions) : [];
+      const current = loadData();
+      const have = new Set((current.zones || []).map(z => String(z.id)));
+      const found = new Map();
+      for (const c of commits) { // 최신 기록부터
+        const d = await gistRevisionData(cfg.gistId, token, c.version);
+        if (!d || !Array.isArray(d.zones)) continue;
+        for (const z of d.zones) {
+          const id = String(z?.id ?? '');
+          if (!id || have.has(id) || found.has(id)) continue;
+          const md = Object.fromEntries(Object.entries(d.monitoringData || {}).filter(([k]) => k.startsWith(`${z.id}_`)));
+          const groupIds = (d.groups || []).filter(g => (g.zoneIds || []).some(x => String(x) === id)).map(g => g.id);
+          found.set(id, { zone: z, md, groupIds, at: c.committed_at || '' });
+        }
+      }
+      deletedZoneScan = { candidates: found };
+      const done = new Set((current.completions || []).map(x => String(x.zoneId)));
+      return { ok: true, revisions: commits.length, candidates: [...found.values()].map(f => ({
+        id: f.zone.id, name: f.zone.name, category: f.zone.category, grade: f.zone.grade, schedule_start: f.zone.schedule_start || '',
+        closed_at: f.zone.closed_at || '', closed_note: f.zone.closed_note || '', at: f.at, mdCount: Object.keys(f.md).length, hasCompletions: done.has(String(f.zone.id)),
+      })) };
+    } catch (e) {
+      return { ok: false, error: `예전 기록을 불러오지 못했습니다: ${e.message}` };
+    }
+  });
+  ipcMain.handle('zones:restoreDeleted', (_e, { ids = [] } = {}) => {
+    if (!deletedZoneScan) return { ok: false, error: '먼저 삭제한 구역을 찾아 주세요' };
+    const data = loadData();
+    const have = new Set((data.zones || []).map(z => String(z.id)));
+    const restored = [];
+    for (const id of ids) {
+      const f = deletedZoneScan.candidates.get(String(id));
+      if (!f || have.has(String(id))) continue;
+      data.zones.push(f.zone);
+      data.monitoringData = data.monitoringData || {};
+      Object.entries(f.md).forEach(([k, v]) => { if (!(k in data.monitoringData)) data.monitoringData[k] = v; });
+      data.groups = (data.groups || []).map(g => (f.groupIds.includes(g.id) && !(g.zoneIds || []).some(x => String(x) === String(id)) ? { ...g, zoneIds: [...(g.zoneIds || []), f.zone.id] } : g));
+      restored.push(f.zone);
+      have.add(String(id));
+    }
+    if (restored.length) saveData(data);
+    return { ok: true, restored };
+  });
+
   ipcMain.handle('zones:delete', (_e, id) => {
     const data = loadData();
     data.zones = data.zones.filter(z => z.id !== id);
