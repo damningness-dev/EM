@@ -641,7 +641,12 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
     fetchMembers().then(ms => setMemberNames((ms || []).map(m => m.username))).catch(() => {});
   }, []);
 
+  // 처음 열 때 구역·일정 데이터를 불러온다. 하나라도 실패하면(앱이 막 켜지거나 동기화 중인 순간 등) 예전에는
+  // 아무것도 표시하지 않은 채 멈춰 있어서, 껐다 켜거나 새로고침해야 일정이 보였다 — 잠시 뒤 몇 번 다시 시도한다.
+  const [initLoadError, setInitLoadError] = useState(false);
+  const [initLoadTry, setInitLoadTry] = useState(0);
   useEffect(() => {
+    let cancelled = false;
     Promise.all([
       fetchZones(),
       fetchGroups(),
@@ -652,6 +657,9 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
       fetchBlockedDates(),
       fetchScheduleAssignees(),
     ]).then(([zns, grps, hols, comps, temps, schedCfg, blocked, assigns]) => {
+      if (cancelled) return;
+      if (!Array.isArray(zns)) throw new Error('구역 목록을 읽지 못했습니다');
+      setInitLoadError(false);
       const mergedCfg = mergeScheduleConfig(schedCfg);
       setScheduleConfig(mergedCfg);
       setScheduleConfigState(mergedCfg);
@@ -680,9 +688,14 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
           }
         })
         .catch(() => {});
+    }).catch(() => {
+      if (cancelled) return;
+      if (initLoadTry < 3) setTimeout(() => { if (!cancelled) setInitLoadTry(n => n + 1); }, 1500 * (initLoadTry + 1));
+      else setInitLoadError(true);
     });
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [initLoadTry]);
 
   // 달력에 표시할 월별 데이터(교정/모니터링 실적/AHU 계획)는 월 이동 시마다 새로 불러온다.
   useEffect(() => {
@@ -770,12 +783,15 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
   }
 
   // 별도 창에서 데이터 변경 시, 또는 공유 동기화로 원격 변경을 받아왔을 때 메인 창 새로고침.
-  // year/month가 바뀌면 재구독해 reloadZonesGroups가 항상 현재 보고 있는 달 기준으로 동작하게 한다.
+  // 데이터가 바뀌었다는 알림이 오면 '가장 최근 화면 상태'의 reloadZonesGroups를 부른다.
+  // 예전에는 구독할 때(처음 열 때·달을 바꿀 때) 만든 함수를 그대로 써서, 그 안의 zones가 그 시점 값(처음엔 빈 목록)에
+  // 머물러 있었다 — 저장 안 한 초안이 있을 때 알림이 오면 구역 목록이 빈 목록으로 바뀌어 달력 일정이 전부 사라졌다.
+  const reloadRef = useRef(null);
+  useEffect(() => { reloadRef.current = reloadZonesGroups; });
   useEffect(() => {
     if (!window.electronAPI?.onDataChanged) return;
-    return window.electronAPI.onDataChanged(() => { reloadZonesGroups(); });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [year, month]);
+    return window.electronAPI.onDataChanged(() => { reloadRef.current?.(); });
+  }, []);
 
   // 할일(측정 알람) 로드
   useEffect(() => { fetchTodos().then(setTodos).catch(() => {}); }, []);
@@ -2463,6 +2479,13 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
         />
       )}
 
+
+      {initLoadError && (
+        <div className="flex items-center gap-3 px-4 py-2.5 rounded-lg border border-red-200 bg-red-50 text-sm text-red-700">
+          ⚠ 일정 데이터를 불러오지 못했습니다.
+          <button type="button" onClick={() => window.location.reload()} className="px-3 py-1 text-xs font-semibold text-white bg-red-500 rounded hover:bg-red-600">다시 불러오기</button>
+        </div>
+      )}
 
       {/* Header */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
