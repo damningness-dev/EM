@@ -783,6 +783,25 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
   }
 
   // 별도 창에서 데이터 변경 시, 또는 공유 동기화로 원격 변경을 받아왔을 때 메인 창 새로고침.
+  // Ctrl+P(맥은 ⌘P): 인쇄 설정 창을 연다. 창이 이미 열려 있으면 한 번 더 누를 때 바로 인쇄(PDF)한다.
+  const printKeyRef = useRef(null);
+  useEffect(() => {
+    printKeyRef.current = () => {
+      if (showPrintScale) { setShowPrintScale(false); handlePrint(); }
+      else setShowPrintScale(true);
+    };
+  });
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || (e.key || '').toLowerCase() !== 'p') return;
+      e.preventDefault();
+      if (document.body.classList.contains('is-printing')) return; // 인쇄 준비 중에는 무시
+      printKeyRef.current?.();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   // 데이터가 바뀌었다는 알림이 오면 '가장 최근 화면 상태'의 reloadZonesGroups를 부른다.
   // 예전에는 구독할 때(처음 열 때·달을 바꿀 때) 만든 함수를 그대로 써서, 그 안의 zones가 그 시점 값(처음엔 빈 목록)에
   // 머물러 있었다 — 저장 안 한 초안이 있을 때 알림이 오면 구역 목록이 빈 목록으로 바뀌어 달력 일정이 전부 사라졌다.
@@ -2558,9 +2577,9 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
             <div className="flex rounded-xl border border-gray-200 overflow-hidden bg-white text-sm">
               <button
                 onClick={() => setShowPrintScale(true)}
-                title={viewMode === 'table'
+                title={`${viewMode === 'table'
                   ? '이번 달 일정 표를 세로 PDF로 열기 (뷰어에서 인쇄하면 세로로 출력)'
-                  : '이번 달 일정을 가로 PDF로 열기 (뷰어에서 인쇄하면 항상 가로로 출력)'}
+                  : '이번 달 일정을 가로 PDF로 열기 (뷰어에서 인쇄하면 항상 가로로 출력)'} · 단축키 Ctrl+P (설정 창에서 한 번 더 누르면 바로 인쇄)`}
                 className="flex items-center gap-1.5 px-3 py-1.5 font-medium text-gray-600 hover:bg-gray-50 transition-colors"
               >
                 🖨 인쇄({viewMode === 'table' ? '세로' : '가로'} PDF)
@@ -2667,7 +2686,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                       className="px-4 py-2 text-sm text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200">취소</button>
                     <button onClick={() => { setShowPrintScale(false); handlePrint(); }}
                       className="px-4 py-2 text-sm font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700">
-                      🖨 인쇄({viewMode === 'table' ? '세로' : '가로'} PDF)
+                      🖨 인쇄({viewMode === 'table' ? '세로' : '가로'} PDF) <span className="ml-1 text-[11px] font-normal text-blue-100">Ctrl+P</span>
                     </button>
                   </div>
                 </div>
