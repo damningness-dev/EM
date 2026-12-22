@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { fetchZones, fetchGroups, fetchScheduleConfig, fetchHolidays, fetchCompletions } from '../lib/api';
 import { GRADE_COLORS } from '../data/initialData';
-import { calcMeasurements, calcEndDate, buildHolidayMap, setScheduleConfig, getScheduleSpec, computePhaseCount, GRADE_PRIORITY, MAJOR_CATS } from '../lib/schedule';
+import { calcMeasurements, calcEndDate, buildHolidayMap, setScheduleConfig, zoneSpec, computePhaseCount, GRADE_PRIORITY, MAJOR_CATS } from '../lib/schedule';
 
 import useDataVersion from '../hooks/useDataVersion';
 const DOW = ['일', '월', '화', '수', '목', '금', '토'];
@@ -48,7 +48,7 @@ function phaseLabel(p) {
   return `${cycleText} ${count}회`;
 }
 function zoneCycleLabel(zone) {
-  const spec = getScheduleSpec(zone.category, zone.grade);
+  const spec = zoneSpec(zone);
   if (!spec || !spec.length) return null;
   return spec.map(phaseLabel).join(' / ');
 }

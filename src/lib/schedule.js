@@ -145,6 +145,12 @@ export function getScheduleConfig() {
   return SCHEDULE_CONFIG || DEFAULT_SCHEDULE_SPECS;
 }
 
+// 구역 하나에 쓸 측정주기 — 구역에 따로 정한 주기(custom_spec: [{ unit, interval, count }])가 있으면 그것, 없으면 분류·등급의 기본 주기
+export function zoneSpec(zone) {
+  if (Array.isArray(zone?.custom_spec) && zone.custom_spec.length) return zone.custom_spec;
+  return getScheduleSpec(zone?.category, zone?.grade);
+}
+
 export function getScheduleSpec(category, grade) {
   const cfg = getScheduleConfig();
   const catCfg = cfg[category] || DEFAULT_SCHEDULE_SPECS[category];
@@ -208,7 +214,7 @@ function pickLeastBusyWorkingDay(base, bounds, holidayMap, allowWeekend, allowHo
 //   측정주기 창 안에서 일정이 가장 적은 근무일로 옮기고, 옮긴 만큼 loadMap에 더한다(여러 구역이 한 날로 몰리지 않게).
 export function calcMeasurements(zone, holidayMap = {}, usedDates = null, loadMap = null) {
   if (!zone.schedule_start) return [];
-  const spec = getScheduleSpec(zone.category, zone.grade);
+  const spec = zoneSpec(zone);
   if (!spec) return [];
 
   const overrides = zone.schedule_overrides || {};
@@ -341,9 +347,9 @@ export function calcEndDate(zone, holidayMap = {}) {
 }
 
 export function totalCount(zone) {
-  const spec = getScheduleSpec(zone.category, zone.grade);
+  const spec = zoneSpec(zone);
   if (!spec) return 0;
-  return spec.reduce((sum, p) => sum + p.count, 0);
+  return spec.reduce((sum, p) => sum + normalizePhase(p).count, 0);
 }
 
 // 두 zones 스냅샷을 비교해 사람이 읽을 수 있는 일정 변경 내역을 만든다.
