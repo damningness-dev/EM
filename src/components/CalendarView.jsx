@@ -164,6 +164,15 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
   const [year, setYear] = useState(initYear || today.getFullYear());
   const [month, setMonth] = useState(today.getMonth() + 1);
   const [selectedDay, setSelectedDay] = useState(null);
+  // 오른쪽 사이드바 접기(팝업 모드) — 접으면 달력이 넓어지고, 날짜를 누르면 그날 일정이 팝업으로 뜬다(이 PC에 기억)
+  const [sidePopup, setSidePopup] = useState(() => { try { return localStorage.getItem('em-cal-side-popup') === '1'; } catch { return false; } });
+  useEffect(() => {
+    if (!sidePopup || !selectedDay) return;
+    const onKey = (e) => { if (e.key === 'Escape' && !document.querySelector('.fixed.z-\\[150\\], .fixed.z-\\[300\\]')) setSelectedDay(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [sidePopup, selectedDay]);
+  function toggleSidePopup() { setSidePopup(v => { const n = !v; try { localStorage.setItem('em-cal-side-popup', n ? '1' : '0'); } catch { /* 이번 화면에만 적용 */ } return n; }); }
   const [yearPts, setYearPts] = useState(null); // 연간 측정 포인트 창(연도)
   const [monTab, setMonTab] = useState('all'); // 모니터링 현황 탭: all | done | pending
   const [flashTarget, setFlashTarget] = useState(null); // { zoneId, num } — 모니터링 현황에서 클릭한 항목만 잠깐 빨갛게 깜빡임
@@ -2894,6 +2903,14 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                     }`}
                   >↔ 주말폭</button>
                 )}
+                {viewMode === 'calendar' && (
+                  <button onClick={toggleSidePopup}
+                    title={sidePopup ? '팝업 모드: 날짜를 누르면 그날 일정이 팝업으로 뜹니다 — 누르면 오른쪽 사이드바를 다시 펼칩니다' : '오른쪽 사이드바를 접고 달력을 넓게 봅니다(날짜를 누르면 팝업으로 표시)'}
+                    className={`whitespace-nowrap px-1.5 py-1 text-[11px] font-medium rounded-lg border transition-colors ${
+                      sidePopup ? 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100' : 'bg-white text-gray-400 border-gray-200 hover:bg-gray-50'
+                    }`}
+                  >{sidePopup ? '◨ 팝업' : '▣ 사이드바'}</button>
+                )}
                 <button
                   onClick={() => setShowDoneMarks(v => !v)}
                   title={showDoneMarks ? '완료된 일정의 취소선·흐림 표시를 끕니다' : '완료된 일정을 취소선·흐림으로 표시합니다'}
@@ -3328,8 +3345,18 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
           </div>
         </div>
 
-        {/* Sidebar */}
-        <div className="w-64 shrink-0 flex flex-col gap-3 overflow-hidden" style={{ maxHeight: calHeight ? `${calHeight}px` : undefined }}>
+        {/* Sidebar — 팝업 모드(sidePopup)에서는 숨기고, 날짜를 고르면 같은 내용을 가운데 팝업으로 띄운다 */}
+        {(!sidePopup || viewMode !== 'calendar' || selectedDay) && (() => {
+          const asPopup = sidePopup && viewMode === 'calendar' && !!selectedDay;
+          return (
+        <div className={asPopup ? 'fixed inset-0 z-[140] bg-black/30 flex items-center justify-center p-4' : 'w-64 shrink-0 flex flex-col gap-3 overflow-hidden'}
+          style={asPopup ? undefined : { maxHeight: calHeight ? `${calHeight}px` : undefined }}
+          onClick={asPopup ? () => setSelectedDay(null) : undefined}>
+        <div className={asPopup ? 'relative w-[26rem] max-w-[95vw] max-h-[80vh] flex flex-col gap-3' : 'contents'} onClick={asPopup ? (e) => e.stopPropagation() : undefined}>
+          {asPopup && (
+            <button type="button" onClick={() => setSelectedDay(null)} title="닫기"
+              className="absolute -top-3 -right-3 z-10 w-8 h-8 rounded-full bg-white text-gray-500 hover:text-gray-900 shadow-lg border border-gray-200 text-sm">✕</button>
+          )}
           {/* Selected day events */}
           {selectedDay && (
             <div className="bg-white rounded-xl border border-gray-200 flex flex-col flex-1 min-h-0">
@@ -3759,6 +3786,9 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
             </div>
           )}
         </div>
+        </div>
+          );
+        })()}
       </div>
 
       {/* Monitoring progress — 이번 달 측정 일정을 구역별로 묶어 완료 현황을 보여준다.
