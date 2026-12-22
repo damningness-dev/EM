@@ -185,11 +185,28 @@ function adjustToWorkingDay(date, bounds, holidayMap, allowWeekend = false, allo
   return date;
 }
 
+// 휴일·주말에 걸린 측정을 옮길 날 고르기 — 측정주기 창(bounds) 안의 근무일 중 이미 잡힌 일정이 가장 적은 날.
+// 같으면 원래 날짜에 가까운 날, 그다음 앞쪽 날. 같은 구역(이름)이 이미 쓴 날(used)과 앞 회차 이전(after)은 피한다.
+function pickLeastBusyWorkingDay(base, bounds, holidayMap, allowWeekend, allowHoliday, load, used, after) {
+  let best = null, bestKey = null;
+  for (let d = new Date(bounds.min); d <= bounds.max; d = addDays(d, 1)) {
+    if (!isWorkingDay(d, holidayMap, allowWeekend, allowHoliday)) continue;
+    if (after && d <= after) continue;
+    const ds = format(d, 'yyyy-MM-dd');
+    if (used && used.has(ds)) continue;
+    const key = [load[ds] || 0, Math.abs(Math.round((d - base) / 86400000)), d < base ? 0 : 1];
+    if (!bestKey || key[0] < bestKey[0] || (key[0] === bestKey[0] && (key[1] < bestKey[1] || (key[1] === bestKey[1] && key[2] < bestKey[2])))) { best = new Date(d); bestKey = key; }
+  }
+  return best;
+}
+
 // holidayMap: 근무일 판정용 (공휴일 + 일정비우기)
 // usedDates: 같은 날 중복을 막기 위해 이미 사용한 날짜('yyyy-MM-dd') Set.
 //   null이면 이 구역만의 새 Set을 쓴다. 여러 구역(같은 구역명의 P1/P2/P3…)의
 //   중복까지 막으려면 호출측에서 공유 Set을 넘긴다.
-export function calcMeasurements(zone, holidayMap = {}, usedDates = null) {
+// loadMap(선택): 날짜별로 이미 잡힌 일정 수 { 'yyyy-MM-dd': n } — 주면 휴일·주말에 걸린 측정을 '바로 전 근무일' 대신
+//   측정주기 창 안에서 일정이 가장 적은 근무일로 옮기고, 옮긴 만큼 loadMap에 더한다(여러 구역이 한 날로 몰리지 않게).
+export function calcMeasurements(zone, holidayMap = {}, usedDates = null, loadMap = null) {
   if (!zone.schedule_start) return [];
   const spec = getScheduleSpec(zone.category, zone.grade);
   if (!spec) return [];
@@ -251,11 +268,14 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null) {
       const rawOverride = overrides[key] ? new Date(overrides[key] + 'T00:00:00') : null;
       const hasValidOverride = rawOverride && isOverrideValid(rawOverride, effectiveBaseDate, ptype, spanMonths, holidayMap);
       let scheduledDate;
+      let shifted = false; // 원래 날짜가 휴일·주말이라 다른 날로 옮겼는지
       if (hasValidOverride) {
         scheduledDate = rawOverride;
       } else {
         const bounds = getDragBounds({ type: ptype, baseDate: effectiveBaseDate, spanMonths }, holidayMap);
-        scheduledDate = adjustToWorkingDay(effectiveBaseDate, bounds, holidayMap, allowWeekend, allowHoliday);
+        shifted = !isWorkingDay(effectiveBaseDate, holidayMap, allowWeekend, allowHoliday);
+        const balanced = shifted && loadMap ? pickLeastBusyWorkingDay(effectiveBaseDate, bounds, holidayMap, allowWeekend, allowHoliday, loadMap, used, prevScheduled) : null;
+        scheduledDate = balanced || adjustToWorkingDay(effectiveBaseDate, bounds, holidayMap, allowWeekend, allowHoliday);
       }
       // 순서·중복 보정은 수동으로 옮겨둔 회차(override)에도 똑같이 적용한다.
       // 예전에는 override면 그 날짜를 그대로 썼는데, 앞 회차를 뒤로 미뤘을 때
@@ -276,6 +296,7 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null) {
       // (이 날짜를 사용한 것으로 표시하지도 않아, 같은 구역명의 다른 일정이 그 날을 쓸 수 있다).
       if (closedAt && format(scheduledDate, 'yyyy-MM-dd') > closedAt) return measurements;
       used.add(format(scheduledDate, 'yyyy-MM-dd'));
+      if (loadMap && shifted) { const k = format(scheduledDate, 'yyyy-MM-dd'); loadMap[k] = (loadMap[k] || 0) + 1; }
       prevScheduled = scheduledDate;
 
       lastBaseDate = new Date(baseDate);
@@ -287,6 +308,7 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null) {
         spanMonths,
         isFirst: num === startNum,
         isLast: num === total,
+        shifted,
       });
       num++;
 

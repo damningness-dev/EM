@@ -41,22 +41,37 @@ export function buildZoneOrderRank(zones) {
 
 // 날짜('yyyy-MM-dd') → [{ zone, measurement }]. 같은 구역명의 서로 다른 등급(P1/P2/P3/유지관리)이 같은 날에
 // 겹치지 않도록 구역명 그룹 단위로 공유 usedDates를 쓰고, 시작일 → 등급 우선순위 순으로 자리를 잡는다.
+// 휴일·주말에 걸려 옮겨야 하는 측정은 '가장 일정이 적은 날'로 보낸다 — 두 번 계산한다.
+//   1) 원래 날짜(근무일)에 잡히는 일정과 수동으로 옮긴 일정의 날짜별 개수를 센다.
+//   2) 그 개수를 기준으로, 휴일·주말에 걸린 측정을 측정주기 창 안에서 가장 한가한 근무일로 배치한다.
 export function buildScheduleByDate(zones, scheduleAvoid, zoneOrderRank) {
-  const map = {};
   const byName = {};
   zones.forEach(zone => {
     if (!zone.schedule_start) return;
     const key = `${zone.category}|||${zone.name}`;
     (byName[key] || (byName[key] = [])).push(zone);
   });
-  Object.values(byName).forEach(groupZones => {
-    groupZones.sort((a, b) =>
-      (a.schedule_start || '').localeCompare(b.schedule_start || '')
-      || (GRADE_PRIORITY[b.grade] || 0) - (GRADE_PRIORITY[a.grade] || 0)
-    );
+  const groups = Object.values(byName);
+  groups.forEach(groupZones => groupZones.sort((a, b) =>
+    (a.schedule_start || '').localeCompare(b.schedule_start || '')
+    || (GRADE_PRIORITY[b.grade] || 0) - (GRADE_PRIORITY[a.grade] || 0)
+  ));
+  const load = {};
+  groups.forEach(groupZones => {
     const used = new Set();
     groupZones.forEach(zone => {
       calcMeasurements(zone, scheduleAvoid, used).forEach(m => {
+        if (m.shifted) return;
+        const key = format(m.date, 'yyyy-MM-dd');
+        load[key] = (load[key] || 0) + 1;
+      });
+    });
+  });
+  const map = {};
+  groups.forEach(groupZones => {
+    const used = new Set();
+    groupZones.forEach(zone => {
+      calcMeasurements(zone, scheduleAvoid, used, load).forEach(m => {
         const key = format(m.date, 'yyyy-MM-dd');
         if (!map[key]) map[key] = [];
         map[key].push({ zone, measurement: m });
