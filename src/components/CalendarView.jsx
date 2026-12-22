@@ -161,8 +161,11 @@ function manualCalendarCss(prefix, { font, button, cell, height, rows, weekStart
 
 const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearChange, adminUnlocked, currentMember, jumpTarget, onJumpTargetConsumed, onJumpToCalibration }, ref) {
   const today = new Date();
-  const [year, setYear] = useState(initYear || today.getFullYear());
+  // 처음 열 때는 항상 이번 달 — 예전에는 연도만 다른 화면과 공유하는 값(initYear)을 써서, 다음 해 1월을 보다가
+  // 다른 메뉴에 갔다 오면 '다음 해 + 이번 달'(예: 2027년 12월)로 열렸다.
+  const [year, setYear] = useState(today.getFullYear());
   const [month, setMonth] = useState(today.getMonth() + 1);
+  useEffect(() => { if (initYear !== today.getFullYear()) onYearChange?.(today.getFullYear()); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [selectedDay, setSelectedDay] = useState(null);
   // 오른쪽 사이드바 접기(팝업 모드) — 접으면 달력이 넓어지고, 날짜를 누르면 그날 일정이 팝업으로 뜬다(이 PC에 기억)
   const [sidePopup, setSidePopup] = useState(() => { try { return localStorage.getItem('em-cal-side-popup') === '1'; } catch { return false; } });
