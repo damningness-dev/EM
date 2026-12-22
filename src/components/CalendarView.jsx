@@ -2350,6 +2350,8 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
               ))}
             </div>
             <div className="flex gap-2 justify-end">
+              <button onClick={() => setGroupMovePrompt(null)} title="옮기지 않고 닫기"
+                className="mr-auto px-4 py-2 text-sm text-gray-500 rounded-lg hover:bg-gray-100">취소</button>
               <button onClick={() => confirmGroupMove(false)}
                 className="px-4 py-2 text-sm text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200">이 일정만 이동</button>
               <button onClick={() => confirmGroupMove(true)}
