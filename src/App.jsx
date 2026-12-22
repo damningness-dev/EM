@@ -46,6 +46,9 @@ const MENU = [
 export default function App() {
   const [page, setPage] = useState('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  // 사이드바 접기(아이콘만 보기) — 이 PC에 기억한다
+  const [navCollapsed, setNavCollapsed] = useState(() => { try { return localStorage.getItem('em-nav-collapsed') === '1'; } catch { return false; } });
+  function toggleNav(v) { setNavCollapsed(prev => { const n = typeof v === 'boolean' ? v : !prev; try { localStorage.setItem('em-nav-collapsed', n ? '1' : '0'); } catch { /* 저장 못 해도 이번 화면에는 적용 */ } return n; }); }
   const [year, setYear] = useState(new Date().getFullYear());
   const [ready, setReady] = useState(false);
   const [autoStart, setAutoStartState] = useState(false);
@@ -249,11 +252,18 @@ export default function App() {
         <div className="fixed inset-0 bg-black/40 z-20 lg:hidden" onClick={() => setSidebarOpen(false)} />
       )}
 
-      <aside className={`fixed lg:static inset-y-0 left-0 z-30 w-64 bg-gray-900 text-white flex flex-col transform transition-transform duration-200 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}>
-        <div className="px-5 py-5 border-b border-gray-700">
+      <aside className={`fixed lg:static inset-y-0 left-0 z-30 w-64 ${navCollapsed ? 'lg:w-16' : ''} transition-[width] bg-gray-900 text-white flex flex-col transform transition-transform duration-200 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}>
+        <div className={`relative py-5 border-b border-gray-700 ${navCollapsed ? 'px-5 lg:px-0 lg:text-center' : 'px-5'}`}>
           <div className="text-2xl mb-1">🧪</div>
-          <h1 className="text-base font-bold text-white leading-tight">환경 모니터링</h1>
-          <p className="text-xs text-gray-400 mt-0.5">EM Management System</p>
+          <div className={navCollapsed ? 'lg:hidden' : ''}>
+            <h1 className="text-base font-bold text-white leading-tight">환경 모니터링</h1>
+            <p className="text-xs text-gray-400 mt-0.5">EM Management System</p>
+          </div>
+          {/* 사이드바 접기/펼치기(넓은 화면에서만) */}
+          <button type="button" onClick={() => toggleNav()} title={navCollapsed ? '사이드바 펼치기' : '사이드바 접기(아이콘만 보기)'}
+            className={`hidden lg:flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-white hover:bg-gray-800 ${navCollapsed ? 'mx-auto mt-1' : 'absolute top-4 right-3'}`}>
+            {navCollapsed ? '»' : '«'}
+          </button>
         </div>
 
         <nav className="flex-1 py-4 overflow-y-auto">
@@ -261,19 +271,30 @@ export default function App() {
             <button
               key={item.id}
               onClick={() => { requestPageChange(item.id); setSidebarOpen(false); }}
-              className={`w-full text-left px-5 py-3 flex items-center gap-3 text-sm transition-colors ${
+              title={navCollapsed ? item.label : undefined}
+              className={`w-full text-left px-5 py-3 flex items-center gap-3 text-sm transition-colors ${navCollapsed ? 'lg:justify-center lg:px-0' : ''} ${
                 page === item.id ? 'bg-blue-600 text-white' : 'text-gray-300 hover:bg-gray-800 hover:text-white'
               }`}
             >
               <span className="text-base">{item.icon}</span>
-              {item.label}
+              <span className={navCollapsed ? 'lg:hidden' : ''}>{item.label}</span>
             </button>
           ))}
         </nav>
 
-        <UpdateNotifier />
+        <div className={navCollapsed ? 'lg:hidden' : ''}><UpdateNotifier /></div>
+        {navCollapsed && <div className="hidden lg:block"><UpdateNotifier compact onExpand={() => toggleNav(false)} /></div>}
         <SyncChangeNotifier />
 
+        {/* 접었을 때: 로그인 상태 아이콘만(누르면 펼침 / 로그인 전이면 로그인 창) */}
+        {navCollapsed && (
+          <div className="hidden lg:flex justify-center pb-3">
+            <button type="button" onClick={() => (currentMember ? toggleNav(false) : setShowLogin(true))}
+              title={currentMember ? `${currentMember.username} — 눌러서 사이드바 펼치기` : '로그인'}
+              className="w-10 h-10 rounded-lg bg-gray-800 hover:bg-gray-700 text-base">{currentMember ? (currentMember.isAdmin ? '👑' : '👤') : '🔒'}</button>
+          </div>
+        )}
+        <div className={navCollapsed ? 'lg:hidden' : ''}>
         {/* 로그인 — 관리자 계정으로 로그인하면 그 자체로 편집 권한(관리자 잠금)도 함께 열린다. */}
         <div className="px-4 pt-1.5 pb-3">
           {currentMember ? (
@@ -321,6 +342,7 @@ export default function App() {
 
         <SyncControl adminUnlocked={adminUnlocked} />
         <BackupControl adminUnlocked={adminUnlocked} />
+        </div>
       </aside>
 
       {showLogin && <Login onClose={() => setShowLogin(false)} onLoggedIn={handleLoggedIn} />}

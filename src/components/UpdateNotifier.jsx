@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react';
 
 const isElectron = typeof window !== 'undefined' && !!window.electronAPI;
 
-export default function UpdateNotifier() {
+// compact: 사이드바를 접었을 때 — 작은 아이콘만 보여주고, 누르면 사이드바를 펼친다(onExpand)
+export default function UpdateNotifier({ compact = false, onExpand }) {
   const [status, setStatus] = useState(null);
 
   useEffect(() => {
@@ -12,6 +13,14 @@ export default function UpdateNotifier() {
   }, []);
 
   if (!status || status.type === 'latest' || status.type === 'checking') return null;
+  if (compact) {
+    const icon = status.type === 'downloading' ? '⬇️' : status.type === 'downloaded' ? '✅' : status.type === 'error' ? '⚠️' : '🔔';
+    const tip = status.type === 'downloading' ? `업데이트 다운로드 중 ${status.percent}%` : status.type === 'downloaded' ? `v${status.version} 준비 완료 — 눌러서 펼친 뒤 재시작` : status.type === 'error' ? '업데이트 오류 — 눌러서 자세히 보기' : '업데이트 알림';
+    return (
+      <button type="button" onClick={onExpand} title={tip}
+        className={`mx-auto mb-2 w-10 h-10 rounded-lg text-base flex items-center justify-center ${getBg(status.type)}`}>{icon}</button>
+    );
+  }
 
   return (
     <div className={`mx-3 mb-3 rounded-lg text-xs overflow-hidden ${getBg(status.type)}`}>

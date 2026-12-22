@@ -17,6 +17,27 @@ export default function CalendarSettingsDialog({ weekStart, onChangeWeekStart, h
   const [newHolidayRepeatType, setNewHolidayRepeatType] = useState('yearly');
   const [newHolidayNth, setNewHolidayNth] = useState(1);
   const [newHolidayDow, setNewHolidayDow] = useState(1);
+  // 이미 등록한 공휴일 고치기 — 목록에서 고르면 위 입력칸에 불러오고, '수정 저장'으로 바꾼다(날짜를 바꾸면 예전 것은 지운다)
+  const [editingDate, setEditingDate] = useState(null);
+  function resetForm() {
+    setNewHolidayDate(''); setNewHolidayName(''); setNewHolidayRepeat(false); setNewHolidaySubstitute(false); setNewHolidayLunar(false);
+    setNewHolidayBridgeBefore(0); setNewHolidayBridgeAfter(0); setNewHolidayRepeatType('yearly'); setNewHolidayNth(1); setNewHolidayDow(1);
+    setEditingDate(null);
+  }
+  function startEdit(h) {
+    setEditingDate(h.date);
+    setNewHolidayDate(h.lunar ? String(h.date).replace(/^L/, '') : h.date);
+    setNewHolidayName(h.name || '');
+    const rep = h.repeat && h.repeat.type !== 'none' ? h.repeat : null;
+    setNewHolidayRepeat(!!rep);
+    setNewHolidayRepeatType(rep && ['yearly', 'monthly', 'nth-weekday'].includes(rep.type) ? rep.type : 'yearly');
+    if (rep?.type === 'nth-weekday') { setNewHolidayNth(rep.nth || 1); setNewHolidayDow(rep.dow ?? 1); }
+    setNewHolidaySubstitute(!!h.substitute);
+    setNewHolidayLunar(!!h.lunar);
+    setNewHolidayBridgeBefore(h.bridgeBefore || 0);
+    setNewHolidayBridgeAfter(h.bridgeAfter || 0);
+  }
+
   return (
     <div className="fixed inset-0 z-[150] flex items-center justify-center bg-black/40" onClick={() => onClose()}>
       <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full mx-4 p-6 flex flex-col max-h-[80vh]" onClick={e => e.stopPropagation()}>
@@ -59,15 +80,21 @@ export default function CalendarSettingsDialog({ weekStart, onChangeWeekStart, h
                             : { type: newHolidayRepeatType })
                         : null);
                   const h = { date: newHolidayLunar ? 'L' + newHolidayDate : newHolidayDate, name: newHolidayName.trim(), repeat, substitute: newHolidaySubstitute, lunar: newHolidayLunar, bridgeBefore: Math.max(0, parseInt(newHolidayBridgeBefore) || 0), bridgeAfter: Math.max(0, parseInt(newHolidayBridgeAfter) || 0) };
+                  // 고치는 중에 날짜(또는 음력 여부)를 바꿨으면 예전 날짜의 공휴일은 지운다
+                  if (editingDate && editingDate !== h.date) await deleteHoliday(editingDate);
                   const saved = await upsertHoliday(h); onChanged?.();
                   setHolidayDefs(prev => {
-                    const idx = prev.findIndex(x => x.date === saved.date);
-                    return idx >= 0 ? prev.map((x,i) => i === idx ? saved : x) : [...prev, saved];
+                    const rest = editingDate && editingDate !== saved.date ? prev.filter(x => x.date !== editingDate) : prev;
+                    const idx = rest.findIndex(x => x.date === saved.date);
+                    return idx >= 0 ? rest.map((x,i) => i === idx ? saved : x) : [...rest, saved];
                   });
-                  setNewHolidayDate(''); setNewHolidayName(''); setNewHolidayRepeat(false); setNewHolidaySubstitute(false); setNewHolidayLunar(false); setNewHolidayBridgeBefore(0); setNewHolidayBridgeAfter(0);
+                  resetForm();
                 }}
                 className="px-2.5 py-1.5 bg-blue-600 text-white text-xs rounded hover:bg-blue-700 shrink-0"
-              >추가</button>
+              >{editingDate ? '수정 저장' : '추가'}</button>
+              {editingDate && (
+                <button type="button" onClick={resetForm} className="px-2.5 py-1.5 bg-gray-100 text-gray-600 text-xs rounded hover:bg-gray-200 shrink-0">취소</button>
+              )}
             </div>
             <div className="flex items-center gap-4 flex-wrap">
               <label className="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer select-none">
@@ -160,13 +187,13 @@ export default function CalendarSettingsDialog({ weekStart, onChangeWeekStart, h
               const lunarSol = h.lunar ? lunarToSolar(year, lm, ld, !!h.leapMonth) : null;
               const dateLabel = h.lunar ? `음력 ${lm}.${ld}` : h.date;
               return (
-                <div key={h.date} className="flex items-center gap-2 px-3 py-2">
+                <div key={h.date} className={`flex items-center gap-2 px-3 py-2 ${editingDate === h.date ? 'bg-blue-50' : ''}`}>
                   <span className="text-xs text-gray-500 w-24 shrink-0">
                     {dateLabel}
                     {lunarSol && <span className="block text-[10px] text-amber-600">→{year} {lunarSol.getMonth() + 1}.{lunarSol.getDate()}</span>}
                   </span>
-                  <div className="flex-1 min-w-0">
-                    <span className="text-sm text-red-600 font-medium">{h.name}</span>
+                  <div className="flex-1 min-w-0 cursor-pointer" onClick={() => startEdit(h)} title="눌러서 고치기">
+                    <span className="text-sm text-red-600 font-medium hover:underline">{h.name}</span>
                     {h.lunar && <span className="ml-1.5 text-[10px] text-amber-600 bg-amber-50 px-1 py-0.5 rounded">음력</span>}
                     {repeatLabel && <span className="ml-1.5 text-[10px] text-blue-500 bg-blue-50 px-1 py-0.5 rounded">{repeatLabel}</span>}
                     {(h.bridgeBefore > 0 || h.bridgeAfter > 0) && <span className="ml-1.5 text-[10px] text-orange-600 bg-orange-50 px-1 py-0.5 rounded">연휴 {h.bridgeBefore > 0 ? `앞${h.bridgeBefore}` : ''}{h.bridgeBefore > 0 && h.bridgeAfter > 0 ? '·' : ''}{h.bridgeAfter > 0 ? `뒤${h.bridgeAfter}` : ''}</span>}
@@ -180,7 +207,9 @@ export default function CalendarSettingsDialog({ weekStart, onChangeWeekStart, h
                     }} className="rounded" />
                     대체
                   </label>
+                  <button type="button" onClick={() => startEdit(h)} className="text-xs text-gray-400 hover:text-blue-600 shrink-0" title="고치기">✎</button>
                   <button onClick={async () => {
+                    if (editingDate === h.date) resetForm();
                     await deleteHoliday(h.date); onChanged?.();
                     setHolidayDefs(prev => prev.filter(x => x.date !== h.date));
                   }} className="text-xs text-gray-400 hover:text-red-500 shrink-0">✕</button>
