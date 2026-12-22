@@ -20,8 +20,11 @@ const RELEASE_BASE = 'https://github.com/damningness-dev/EM/releases';
 function mainWindowTitle() { return `환경 모니터링 관리 시스템  v${app.getVersion()}${getUpdateChannel() === 'test' ? '  [테스트 버전]' : ''}`; }
 function getUpdateChannel() { try { return loadPrefs().updateChannel === 'test' ? 'test' : 'stable'; } catch { return 'stable'; } }
 function releaseFileUrl(name) { return getUpdateChannel() === 'test' ? `${RELEASE_BASE}/download/test/${name}` : `${RELEASE_BASE}/latest/download/${name}`; }
-const metaUrl = () => releaseFileUrl('app-meta.json');
-const asarUrl = () => releaseFileUrl('app-patch.asar');
+// 회사망 프록시 등이 릴리즈 주소(리다이렉트 응답)를 캐시해 예전 버전 정보를 계속 주면 새 버전이 있어도 '최신'으로 보인다 —
+// 요청마다 다른 쿼리를 붙여 캐시를 거치지 않게 한다(GitHub는 이 쿼리를 무시하고 같은 파일을 준다).
+const bust = (u) => `${u}${u.includes('?') ? '&' : '?'}t=${Date.now()}`;
+const metaUrl = () => bust(releaseFileUrl('app-meta.json'));
+const asarUrl = () => bust(releaseFileUrl('app-patch.asar'));
 
 let mainWin = null;
 let orderManagerWin = null;

@@ -902,7 +902,8 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
     if (!requireAdmin()) return;
     const x = Math.min(e.clientX, window.innerWidth - 300), y = Math.min(e.clientY, window.innerHeight - 420);
     setZoneMenu({ x: Math.max(8, x), y: Math.max(8, y), zoneId: zone.id, num: measurement.num, type: measurement.type,
-      nth: zone.monthly_weekday_rule?.nth || Math.min(4, Math.ceil(measurement.date.getDate() / 7)),
+      // 몇 번째 주: 이미 정한 규칙이 있으면 그대로(주 지정 없이 요일만이면 null), 없으면 그 회차의 주차를 미리 선택
+      nth: zone.monthly_weekday_rule ? (zone.monthly_weekday_rule.nth || null) : Math.min(4, Math.ceil(measurement.date.getDate() / 7)),
       mode: zone.monthly_day_rule ? 'day' : 'nth' });
   }
   useEffect(() => {
@@ -929,8 +930,9 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
   }
   // 매월 측정: N번째 무슨 요일 규칙
   function setZoneMonthlyRule(zone, nth, dow) {
-    const rule = dow == null ? null : { nth, dow };
-    editZoneDraft(zone.id, z => ({ ...z, monthly_weekday_rule: rule, monthly_day_rule: null }), `${zone.name}[${zone.grade}] 측정 요일: ${rule ? `매월 ${nth === 5 ? '마지막' : `${nth}번째`} ${DOW_KR_FULL[dow]}요일` : '요일 규칙 해제'}`);
+    const rule = dow == null ? null : { nth: nth || null, dow };
+    const nthTxt = (n) => (n === 5 ? '마지막 ' : n ? `${n}번째 ` : '');
+    editZoneDraft(zone.id, z => ({ ...z, monthly_weekday_rule: rule, monthly_day_rule: null }), `${zone.name}[${zone.grade}] 측정 요일: ${rule ? `매월 ${nthTxt(rule.nth)}${DOW_KR_FULL[dow]}요일` : '요일 규칙 해제'}`);
   }
   // 매월 N일(또는 말일) 규칙 — 요일 규칙과는 함께 쓰지 않는다
   function setZoneMonthDay(zone, day) {
@@ -2610,20 +2612,21 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                     <>
                       <div className="flex items-center gap-1 mb-1.5">
                         {[1, 2, 3, 4, 5].map(n => (
-                          <button key={n} type="button" onClick={() => setZoneMenu(m => ({ ...m, nth: n }))}
+                          <button key={n} type="button" onClick={() => setZoneMenu(m => ({ ...m, nth: m.nth === n ? null : n }))} title={zoneMenu.nth === n ? '다시 누르면 선택 해제(요일만 지정)' : undefined}
                             className={`px-1.5 py-0.5 text-[11px] rounded border ${zoneMenu.nth === n ? 'bg-indigo-600 text-white border-indigo-600' : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}>{n === 5 ? '마지막' : `${n}번째`}</button>
                         ))}
                       </div>
                       <div className="grid grid-cols-7 gap-1 mb-1">
                         {[1, 2, 3, 4, 5, 6, 0].map(dw => {
-                          const on = rule && rule.dow === dw && rule.nth === zoneMenu.nth;
+                          const on = rule && rule.dow === dw && (rule.nth || null) === zoneMenu.nth;
                           return (
                             <button key={dw} type="button" onClick={() => setZoneMonthlyRule(zone, zoneMenu.nth, dw)}
                               className={`py-1 rounded text-xs font-semibold border ${on ? 'bg-blue-600 text-white border-blue-600' : dw === 0 ? 'text-red-500 border-gray-200 hover:bg-red-50' : dw === 6 ? 'text-blue-500 border-gray-200 hover:bg-blue-50' : 'text-gray-700 border-gray-200 hover:bg-gray-50'}`}>{DOW_KR_FULL[dw]}</button>
                           );
                         })}
                       </div>
-                      {rule && <button type="button" onClick={() => setZoneMonthlyRule(zone, null, null)} className="text-[11px] text-gray-500 hover:text-red-500">요일 규칙 해제 (현재 매월 {rule.nth === 5 ? '마지막' : `${rule.nth}번째`} {DOW_KR_FULL[rule.dow]}요일)</button>}
+                      <p className="text-[10px] text-gray-400 mb-1">{zoneMenu.nth ? '몇 번째 주를 다시 누르면 선택이 풀려 요일만 지정합니다.' : '주를 고르지 않으면 원래 날짜에서 가장 가까운 그 요일로 잡힙니다.'}</p>
+                      {rule && <button type="button" onClick={() => setZoneMonthlyRule(zone, null, null)} className="text-[11px] text-gray-500 hover:text-red-500">요일 규칙 해제 (현재 매월 {rule.nth === 5 ? '마지막 ' : rule.nth ? `${rule.nth}번째 ` : ''}{DOW_KR_FULL[rule.dow]}요일)</button>}
                     </>
                   ) : (
                     <>

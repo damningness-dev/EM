@@ -274,6 +274,13 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null, balanc
         const y = baseDate.getFullYear(), mo = baseDate.getMonth();
         const last = new Date(y, mo + 1, 0).getDate();
         effectiveBaseDate = new Date(y, mo, dayRule.day === 'last' ? last : Math.min(last, Math.max(1, parseInt(dayRule.day) || 1)));
+      } else if (MONTHS_PER_UNIT[phase.unit] && weekdayRule && !weekdayRule.nth) {
+        // 몇 번째 주는 정하지 않고 요일만: 원래 날짜에서 가장 가까운 그 요일(같은 달 안에서, 같으면 뒤쪽)
+        const want = weekdayRule.dow, mo = baseDate.getMonth();
+        const fwd = (want - baseDate.getDay() + 7) % 7, back = (baseDate.getDay() - want + 7) % 7;
+        const f = addDays(baseDate, fwd), b = addDays(baseDate, -back);
+        const fOk = f.getMonth() === mo, bOk = b.getMonth() === mo;
+        effectiveBaseDate = fOk && (!bOk || fwd <= back) ? f : bOk ? b : f;
       } else if (MONTHS_PER_UNIT[phase.unit] && weekdayRule) {
         effectiveBaseDate = getNthWeekdayOfMonth(
           baseDate.getFullYear(), baseDate.getMonth() + 1,
