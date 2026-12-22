@@ -153,6 +153,11 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
   const [addZoneCleanGrade, setAddZoneCleanGrade] = useState('A');
   // 폴더 이름 편집
   const [editingFolderId, setEditingFolderId] = useState(null);
+  const renamingRef = useRef(false);
+  const [folderDelConfirm, setFolderDelConfirm] = useState(null); // 삭제 확인할 폴더
+  const [savedNote, setSavedNote] = useState(false); // '저장했습니다' 표시
+  // 이름 입력칸이 나타나면 확실히 포커스를 주고 글자를 전체 선택한다(우클릭 메뉴가 닫히는 중이어도 다음 프레임에)
+  const focusRenameInput = (el) => { if (el && document.activeElement !== el) requestAnimationFrame(() => { try { el.focus(); el.select(); } catch { /* 무시 */ } }); };
   const [editingFolderName, setEditingFolderName] = useState('');
   // 구역명(그룹) 이름 편집
   const [editingGroupKey, setEditingGroupKey] = useState(null);
@@ -370,9 +375,13 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
   }
 
   async function renameFolder(id, newName) {
+    if (renamingRef.current) return; // Enter 뒤 입력칸이 사라지며 생기는 blur로 두 번 저장되지 않게
+    renamingRef.current = true;
+    setTimeout(() => { renamingRef.current = false; }, 0);
     const name = newName.trim();
     setEditingFolderId(null);
     if (!name) return;
+    if (modalNamedGroups.find(mg => String(mg.id) === String(id))?.name === name) return; // 바뀐 게 없으면 저장하지 않음
     try {
       const g = modalNamedGroups.find(mg => String(mg.id) === String(id));
       if (!g) return;
@@ -398,7 +407,11 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
   async function deleteFolder(id) {
     const g = modalNamedGroups.find(mg => String(mg.id) === String(id));
     if (!g) return;
-    if (!window.confirm(`"${g.name}" 그룹을 삭제할까요?\n그룹에 속한 구역은 삭제되지 않고 그룹 배정만 해제됩니다.`)) return;
+    // 기본 confirm()은 Electron에서 닫힌 뒤 한동안 입력칸에 글자가 안 들어가는 문제가 있어 화면 안 확인창을 쓴다
+    setFolderDelConfirm(g);
+  }
+  async function doDeleteFolder(id) {
+    setFolderDelConfirm(null);
     try {
       await deleteGroup(id);
       setModalNamedGroups(prev => prev.filter(mg => String(mg.id) !== String(id)));
@@ -783,7 +796,11 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
       // 이 창에서 다루지 않은 폴더(다른 범위)는 그대로 두고 합쳐서 돌려준다
       const updatedGroups = groups.map(g => modalNamedGroups.find(m => m.id === g.id) || g).concat(modalNamedGroups.filter(m => !groups.find(g => g.id === m.id)));
       onSaved?.(updatedZones, updatedGroups);
-      onClose?.();
+      // 저장만 하고 창은 닫지 않는다 — 저장한 값을 화면 기준으로 삼고 '저장했습니다'를 잠깐 보여준다
+      setModalGroups(prev => prev.map((g, gi) => ({ ...g, zones: g.zones.map((z, zi) => ({ ...z, ...(localEdits[z.id] || {}), sort_order: gi * 1000 + zi })) })));
+      setLocalEdits({});
+      setSavedNote(true);
+      setTimeout(() => setSavedNote(false), 2000);
     } catch (e) {
       setError('저장 실패: ' + e.message);
     }
@@ -1509,12 +1526,13 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
                       <span>📁</span>
                       {editingFolderId === String(g.id) ? (
                         <input
-                          autoFocus
+                          ref={focusRenameInput}
                           className="flex-1 min-w-0 text-xs border border-blue-400 rounded px-1 py-0.5 text-gray-800 bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
                           value={editingFolderName}
+                          onMouseDown={e => e.stopPropagation()}
                           onChange={e => setEditingFolderName(e.target.value)}
                           onClick={e => e.stopPropagation()}
-                          onKeyDown={e => { if (e.key === 'Enter') { e.stopPropagation(); renameFolder(g.id, editingFolderName); } if (e.key === 'Escape') setEditingFolderId(null); }}
+                          onKeyDown={e => { if (e.key === 'Enter') { e.stopPropagation(); renameFolder(g.id, editingFolderName); } if (e.key === 'Escape') { renamingRef.current = true; setTimeout(() => { renamingRef.current = false; }, 0); setEditingFolderId(null); } }}
                           onBlur={() => renameFolder(g.id, editingFolderName)}
                         />
                       ) : (
@@ -1563,6 +1581,7 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
                   : '구역 클릭 선택 후 이동, ≡ 드래그로 순서 변경, 우클릭으로 그룹 배정'}
               </span>
               <div className="flex gap-2 shrink-0">
+                {savedNote && <span className="self-center text-xs font-semibold text-green-600">✓ 저장했습니다</span>}
                 <button onClick={saveOrderModal} disabled={saving} className="px-4 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-semibold hover:bg-blue-700 disabled:opacity-50 transition-colors">{saving ? '저장 중…' : '저장'}</button>
                 <button onClick={onClose} className="px-4 py-1.5 border border-gray-300 text-gray-600 rounded-lg text-xs hover:bg-gray-100 transition-colors">닫기</button>
               </div>
@@ -1907,6 +1926,18 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
               <button onClick={doRevive} disabled={!revive.sel?.size || revive.busy} className="px-3 py-1.5 text-sm font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-40">
                 {revive.busy ? '되살리는 중…' : `선택한 ${revive.sel?.size || 0}개 되살리기`}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {folderDelConfirm && (
+        <div className="fixed inset-0 z-[700] flex items-center justify-center bg-black/40" onClick={() => setFolderDelConfirm(null)} style={{ pointerEvents: 'auto' }}>
+          <div className="bg-white rounded-2xl shadow-2xl w-80 p-5" onClick={e => e.stopPropagation()}>
+            <p className="text-sm text-gray-800 mb-4">“{folderDelConfirm.name}” 그룹을 삭제할까요?<br /><span className="text-xs text-gray-500">그룹에 속한 구역은 삭제되지 않고 그룹 배정만 해제됩니다.</span></p>
+            <div className="flex gap-2 justify-end">
+              <button onClick={() => setFolderDelConfirm(null)} className="px-3 py-1.5 text-sm text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200">취소</button>
+              <button autoFocus onClick={() => doDeleteFolder(folderDelConfirm.id)} className="px-3 py-1.5 text-sm font-semibold text-white bg-red-500 rounded-lg hover:bg-red-600">삭제</button>
             </div>
           </div>
         </div>

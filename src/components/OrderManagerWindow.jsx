@@ -32,9 +32,8 @@ export default function OrderManagerWindow() {
   }
 
   function handleSaved() {
-    // 메인 창에 데이터 변경 알림 후 닫기
+    // 메인 창에 데이터 변경만 알린다 — 저장해도 창은 열어 둔다(닫기는 '닫기' 버튼으로)
     if (window.electronAPI?.notifyDataChanged) window.electronAPI.notifyDataChanged();
-    close();
   }
 
   if (!data) {
