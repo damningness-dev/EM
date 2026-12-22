@@ -224,6 +224,8 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null, balanc
 
   const overrides = zone.schedule_overrides || {};
   const weekdayRule = zone.monthly_weekday_rule || null;
+  // 매월 N일 규칙(monthly_day_rule: { day: 1~31 | 'last' }) — 월 단위 측정을 그 달의 N일(없는 날이면 말일)에 둔다
+  const dayRule = zone.monthly_day_rule || null;
   // 마감일(zone.closed_at, 'yyyy-MM-dd'): 마감일까지의 지나간 측정은 그대로 두고, 그 뒤의 앞으로 일정은 만들지 않는다.
   const closedAt = zone.closed_at || null;
   const measurements = [];
@@ -268,7 +270,11 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null, balanc
     for (let i = phaseIdx === startPhaseIdx ? startIWithin : 0; i < phase.count; i++) {
       // Apply weekday rule for month-based measurements
       let effectiveBaseDate = new Date(baseDate);
-      if (MONTHS_PER_UNIT[phase.unit] && weekdayRule) {
+      if (MONTHS_PER_UNIT[phase.unit] && dayRule) {
+        const y = baseDate.getFullYear(), mo = baseDate.getMonth();
+        const last = new Date(y, mo + 1, 0).getDate();
+        effectiveBaseDate = new Date(y, mo, dayRule.day === 'last' ? last : Math.min(last, Math.max(1, parseInt(dayRule.day) || 1)));
+      } else if (MONTHS_PER_UNIT[phase.unit] && weekdayRule) {
         effectiveBaseDate = getNthWeekdayOfMonth(
           baseDate.getFullYear(), baseDate.getMonth() + 1,
           weekdayRule.nth, weekdayRule.dow
@@ -890,7 +896,7 @@ export function computeCascadeSchedules(startZone, allZones, holidayMap = {}) {
       : { name: startZone.name, category: startZone.category, grade: nextGrade, clean_grade: startZone.clean_grade ?? null,
           points_float: startZone.points_float || 0, points_fall: startZone.points_fall || 0,
           points_surface: startZone.points_surface || 0, points_particle: startZone.points_particle || 0,
-          schedule_start: nextStartStr, schedule_overrides: {}, monthly_weekday_rule: null };
+          schedule_start: nextStartStr, schedule_overrides: {}, monthly_weekday_rule: null, monthly_day_rule: null };
 
     results.push({ zoneData });
     currentZone = zoneData;

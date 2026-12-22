@@ -888,7 +888,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
 
   // ── 일정 우클릭 메뉴: 측정 요일 · 이 구역만의 측정주기 ──
   // 변경은 다른 일정 편집처럼 초안이며 "일정 저장하기"를 눌러야 반영된다(관리자).
-  const [zoneMenu, setZoneMenu] = useState(null); // { x, y, zoneId, num, type, nth, cu: { interval, unit, count } }
+  const [zoneMenu, setZoneMenu] = useState(null); // { x, y, zoneId, num, type, nth, mode: 'nth'(N번째 요일) | 'day'(매월 N일) }
   const UNIT_KR = { day: '일', week: '주', month: '개월', quarter: '분기', half: '반기', year: '년' };
   const describeSpec = (spec) => (spec || []).map(p => {
     const unit = p.unit || ({ daily: 'day', weekly: 'week', biweekly: 'week', monthly: 'month', quarterly: 'month' }[p.type] || 'day');
@@ -900,13 +900,10 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
     e.preventDefault(); e.stopPropagation();
     setHoverTip(null);
     if (!requireAdmin()) return;
-    const spec = zoneSpec(zone) || [];
-    const first = spec[0] || {};
-    const unit = first.unit || 'week';
     const x = Math.min(e.clientX, window.innerWidth - 300), y = Math.min(e.clientY, window.innerHeight - 420);
     setZoneMenu({ x: Math.max(8, x), y: Math.max(8, y), zoneId: zone.id, num: measurement.num, type: measurement.type,
       nth: zone.monthly_weekday_rule?.nth || Math.min(4, Math.ceil(measurement.date.getDate() / 7)),
-      cu: { interval: String(first.interval ?? 1), unit: ['day', 'week', 'month'].includes(unit) ? unit : 'month', count: String(totalCount(zone) || 1) } });
+      mode: zone.monthly_day_rule ? 'day' : 'nth' });
   }
   useEffect(() => {
     if (!zoneMenu) return;
@@ -933,14 +930,12 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
   // 매월 측정: N번째 무슨 요일 규칙
   function setZoneMonthlyRule(zone, nth, dow) {
     const rule = dow == null ? null : { nth, dow };
-    editZoneDraft(zone.id, z => ({ ...z, monthly_weekday_rule: rule }), `${zone.name}[${zone.grade}] 측정 요일: ${rule ? `매월 ${nth === 5 ? '마지막' : `${nth}번째`} ${DOW_KR_FULL[dow]}요일` : '요일 규칙 해제'}`);
+    editZoneDraft(zone.id, z => ({ ...z, monthly_weekday_rule: rule, monthly_day_rule: null }), `${zone.name}[${zone.grade}] 측정 요일: ${rule ? `매월 ${nth === 5 ? '마지막' : `${nth}번째`} ${DOW_KR_FULL[dow]}요일` : '요일 규칙 해제'}`);
   }
-  // 이 구역만의 측정주기(분류·등급 기본 주기 대신)
-  function setZoneCustomSpec(zone, cu) {
-    if (!cu) { editZoneDraft(zone.id, z => { const n = { ...z, schedule_overrides: {} }; delete n.custom_spec; return n; }, `${zone.name}[${zone.grade}] 측정주기: 기본 주기로`); return; }
-    const interval = Math.max(1, parseInt(cu.interval) || 1), count = Math.max(1, Math.min(400, parseInt(cu.count) || 1));
-    const unit = ['day', 'week', 'month'].includes(cu.unit) ? cu.unit : 'week';
-    editZoneDraft(zone.id, z => ({ ...z, custom_spec: [{ unit, interval, count }], schedule_overrides: {} }), `${zone.name}[${zone.grade}] 측정주기(이 구역만): ${interval > 1 ? `${interval}${UNIT_KR[unit]}마다` : `매${unit === 'month' ? '월' : UNIT_KR[unit]}`} ${count}회`);
+  // 매월 N일(또는 말일) 규칙 — 요일 규칙과는 함께 쓰지 않는다
+  function setZoneMonthDay(zone, day) {
+    const rule = day == null ? null : { day };
+    editZoneDraft(zone.id, z => ({ ...z, monthly_day_rule: rule, monthly_weekday_rule: rule ? null : z.monthly_weekday_rule }), `${zone.name}[${zone.grade}] 측정일: ${rule ? `매월 ${day === 'last' ? '말일' : `${day}일`}` : '날짜 규칙 해제'}`);
   }
 
   // 연·월 선택 창(제목의 연·월을 누르면 열림) — 값은 창에서 보고 있는 연도
@@ -2579,53 +2574,68 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
         const isMonthly = zoneMenu.type === 'monthly';
         const startDow = zone.schedule_start ? new Date(zone.schedule_start + 'T00:00:00').getDay() : -1;
         const rule = zone.monthly_weekday_rule;
-        const cu = zoneMenu.cu;
-        const setCu = (patch) => setZoneMenu(m => ({ ...m, cu: { ...m.cu, ...patch } }));
         return (
           <>
             <div className="fixed inset-0 z-[300]" onClick={() => setZoneMenu(null)} onContextMenu={e => { e.preventDefault(); setZoneMenu(null); }} />
             <div className="fixed z-[301] w-[18rem] bg-white border border-gray-200 rounded-xl shadow-2xl p-3 text-sm" style={{ left: zoneMenu.x, top: zoneMenu.y }} onClick={e => e.stopPropagation()}>
               <p className="font-bold text-gray-800 truncate">{zone.name} <span className="text-xs font-semibold text-indigo-600">[{zone.grade}]</span> <span className="text-xs font-normal text-gray-400">{zoneMenu.num}회차</span></p>
-              <p className="text-[11px] text-gray-500 mb-2">주기: {describeSpec(spec) || '—'}{zone.custom_spec ? ' (이 구역만)' : ''}</p>
+              <p className="text-[11px] text-gray-500 mb-2">주기: {describeSpec(spec) || '—'}</p>
 
-              <p className="text-[11px] font-semibold text-gray-500 mb-1">📅 측정 요일 {isMonthly ? '(매월 N번째 요일)' : '(매주 같은 요일)'}</p>
-              {isMonthly && (
-                <div className="flex items-center gap-1 mb-1.5">
-                  {[1, 2, 3, 4, 5].map(n => (
-                    <button key={n} type="button" onClick={() => setZoneMenu(m => ({ ...m, nth: n }))}
-                      className={`px-1.5 py-0.5 text-[11px] rounded border ${zoneMenu.nth === n ? 'bg-indigo-600 text-white border-indigo-600' : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}>{n === 5 ? '마지막' : `${n}번째`}</button>
-                  ))}
-                </div>
+              {isMonthly ? (
+                <>
+                  <div className="flex gap-1 mb-2">
+                    {[['nth', '📅 N번째 요일'], ['day', '🗓 매월 N일']].map(([k, l]) => (
+                      <button key={k} type="button" onClick={() => setZoneMenu(m => ({ ...m, mode: k }))}
+                        className={`flex-1 py-1 text-[11px] font-semibold rounded-lg border ${zoneMenu.mode === k ? 'bg-indigo-600 text-white border-indigo-600' : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}>{l}</button>
+                    ))}
+                  </div>
+                  {zoneMenu.mode === 'nth' ? (
+                    <>
+                      <div className="flex items-center gap-1 mb-1.5">
+                        {[1, 2, 3, 4, 5].map(n => (
+                          <button key={n} type="button" onClick={() => setZoneMenu(m => ({ ...m, nth: n }))}
+                            className={`px-1.5 py-0.5 text-[11px] rounded border ${zoneMenu.nth === n ? 'bg-indigo-600 text-white border-indigo-600' : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}>{n === 5 ? '마지막' : `${n}번째`}</button>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-7 gap-1 mb-1">
+                        {[1, 2, 3, 4, 5, 6, 0].map(dw => {
+                          const on = rule && rule.dow === dw && rule.nth === zoneMenu.nth;
+                          return (
+                            <button key={dw} type="button" onClick={() => setZoneMonthlyRule(zone, zoneMenu.nth, dw)}
+                              className={`py-1 rounded text-xs font-semibold border ${on ? 'bg-blue-600 text-white border-blue-600' : dw === 0 ? 'text-red-500 border-gray-200 hover:bg-red-50' : dw === 6 ? 'text-blue-500 border-gray-200 hover:bg-blue-50' : 'text-gray-700 border-gray-200 hover:bg-gray-50'}`}>{DOW_KR_FULL[dw]}</button>
+                          );
+                        })}
+                      </div>
+                      {rule && <button type="button" onClick={() => setZoneMonthlyRule(zone, null, null)} className="text-[11px] text-gray-500 hover:text-red-500">요일 규칙 해제 (현재 매월 {rule.nth === 5 ? '마지막' : `${rule.nth}번째`} {DOW_KR_FULL[rule.dow]}요일)</button>}
+                    </>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-7 gap-1 mb-1">
+                        {[...Array.from({ length: 31 }, (_, i) => i + 1), 'last'].map(dd => {
+                          const on = zone.monthly_day_rule && zone.monthly_day_rule.day === dd;
+                          return (
+                            <button key={dd} type="button" onClick={() => setZoneMonthDay(zone, dd)}
+                              className={`py-1 rounded text-[11px] font-semibold border ${dd === 'last' ? 'col-span-4' : ''} ${on ? 'bg-blue-600 text-white border-blue-600' : 'text-gray-700 border-gray-200 hover:bg-gray-50'}`}>{dd === 'last' ? '말일' : dd}</button>
+                          );
+                        })}
+                      </div>
+                      {zone.monthly_day_rule && <button type="button" onClick={() => setZoneMonthDay(zone, null)} className="text-[11px] text-gray-500 hover:text-red-500">날짜 규칙 해제 (현재 매월 {zone.monthly_day_rule.day === 'last' ? '말일' : `${zone.monthly_day_rule.day}일`})</button>}
+                      <p className="text-[10px] text-gray-400">그 날이 휴일·주말이면 같은 달의 한가한 근무일로 옮겨집니다.</p>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <p className="text-[11px] font-semibold text-gray-500 mb-1">📅 측정 요일 (매주 같은 요일)</p>
+                  <div className="grid grid-cols-7 gap-1 mb-1">
+                    {[1, 2, 3, 4, 5, 6, 0].map(dw => (
+                      <button key={dw} type="button" onClick={() => setZoneWeekday(zone, dw)}
+                        className={`py-1 rounded text-xs font-semibold border ${startDow === dw ? 'bg-blue-600 text-white border-blue-600' : dw === 0 ? 'text-red-500 border-gray-200 hover:bg-red-50' : dw === 6 ? 'text-blue-500 border-gray-200 hover:bg-blue-50' : 'text-gray-700 border-gray-200 hover:bg-gray-50'}`}>{DOW_KR_FULL[dw]}</button>
+                    ))}
+                  </div>
+                  <p className="text-[10px] text-gray-400 mb-1">시작일을 같은 주의 그 요일로 옮겨 이후 회차가 모두 그 요일에 잡힙니다(수동으로 옮긴 회차는 초기화).</p>
+                </>
               )}
-              <div className="grid grid-cols-7 gap-1 mb-1">
-                {[1, 2, 3, 4, 5, 6, 0].map(dw => {
-                  const on = isMonthly ? (rule && rule.dow === dw && rule.nth === zoneMenu.nth) : startDow === dw;
-                  return (
-                    <button key={dw} type="button" onClick={() => (isMonthly ? setZoneMonthlyRule(zone, zoneMenu.nth, dw) : setZoneWeekday(zone, dw))}
-                      className={`py-1 rounded text-xs font-semibold border ${on ? 'bg-blue-600 text-white border-blue-600' : dw === 0 ? 'text-red-500 border-gray-200 hover:bg-red-50' : dw === 6 ? 'text-blue-500 border-gray-200 hover:bg-blue-50' : 'text-gray-700 border-gray-200 hover:bg-gray-50'}`}>{DOW_KR_FULL[dw]}</button>
-                  );
-                })}
-              </div>
-              {isMonthly && rule && <button type="button" onClick={() => setZoneMonthlyRule(zone, null, null)} className="text-[11px] text-gray-500 hover:text-red-500 mb-1">요일 규칙 해제 (현재 매월 {rule.nth === 5 ? '마지막' : `${rule.nth}번째`} {DOW_KR_FULL[rule.dow]}요일)</button>}
-              {!isMonthly && <p className="text-[10px] text-gray-400 mb-1">시작일을 같은 주의 그 요일로 옮겨 이후 회차가 모두 그 요일에 잡힙니다(수동으로 옮긴 회차는 초기화).</p>}
-
-              <div className="border-t border-gray-100 mt-2 pt-2">
-                <p className="text-[11px] font-semibold text-gray-500 mb-1">🔁 측정 주기 (이 구역만)</p>
-                <div className="flex items-center gap-1 text-xs">
-                  <input type="number" min="1" value={cu.interval} onChange={e => setCu({ interval: e.target.value })} className="w-12 border border-gray-300 rounded px-1.5 py-1 text-right" />
-                  <select value={cu.unit} onChange={e => setCu({ unit: e.target.value })} className="border border-gray-300 rounded px-1 py-1">
-                    <option value="day">일</option><option value="week">주</option><option value="month">개월</option>
-                  </select>
-                  <span className="text-gray-500">마다</span>
-                  <input type="number" min="1" value={cu.count} onChange={e => setCu({ count: e.target.value })} className="w-14 border border-gray-300 rounded px-1.5 py-1 text-right" />
-                  <span className="text-gray-500">회</span>
-                </div>
-                <div className="flex gap-1.5 mt-2">
-                  <button type="button" onClick={() => setZoneCustomSpec(zone, cu)} className="flex-1 py-1.5 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700">이 구역에 적용</button>
-                  {zone.custom_spec && <button type="button" onClick={() => setZoneCustomSpec(zone, null)} className="px-2 py-1.5 text-xs text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200">기본 주기로</button>}
-                </div>
-                <p className="text-[10px] text-gray-400 mt-1">기본 주기({zone.category}·{zone.grade})는 일정 관리 → 측정주기 설정에서 바꿉니다.</p>
-              </div>
               <p className="text-[10px] text-amber-600 mt-2">변경은 "일정 저장하기"를 눌러야 반영됩니다.</p>
             </div>
           </>
