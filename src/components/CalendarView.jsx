@@ -877,6 +877,13 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
     return () => document.removeEventListener('mousedown', onMouseDown);
   }, [colorPicker]);
 
+  // 연·월 선택 창(제목의 연·월을 누르면 열림) — 값은 창에서 보고 있는 연도
+  const [ymPick, setYmPick] = useState(null);
+  function pickYearMonth(y, m) {
+    if (y !== year) { setYear(y); onYearChange?.(y); }
+    setMonth(m);
+    setYmPick(null);
+  }
   function prevMonth() {
     if (month === 1) { const y = year - 1; setYear(y); onYearChange?.(y); setMonth(12); }
     else setMonth(m => m - 1);
@@ -2783,7 +2790,35 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                 onDragLeave={clearFlip} onDrop={e => { e.preventDefault(); endChipDrag(); }}
                 title={chipDragging ? "잠시 올려두면 달이 넘어갑니다" : undefined}
                 className={`print:hidden p-1.5 rounded-lg hover:bg-gray-100 text-gray-500 hover:text-gray-800 transition-colors text-xl leading-none ${chipDragging ? "bg-blue-100 ring-2 ring-blue-400 text-blue-600 animate-pulse" : ""}`}>‹</button>
-              <span className="text-2xl font-bold text-gray-900 min-w-[160px] text-center">{year}년 {MONTH_KR[month - 1]}</span>
+              {/* 연·월을 누르면 연도·월을 바로 고르는 창 */}
+              <div className="relative">
+                <button type="button" onClick={() => setYmPick(p => (p == null ? year : null))} title="눌러서 연도·월 선택"
+                  className="text-2xl font-bold text-gray-900 min-w-[160px] text-center rounded-lg px-2 hover:bg-gray-100 transition-colors">{year}년 {MONTH_KR[month - 1]}</button>
+                {ymPick != null && (
+                  <>
+                    <div className="fixed inset-0 z-[60] print:hidden" onClick={() => setYmPick(null)} />
+                    <div className="absolute left-1/2 -translate-x-1/2 top-full mt-2 z-[61] w-64 bg-white border border-gray-200 rounded-xl shadow-xl p-3 print:hidden">
+                      <div className="flex items-center justify-between mb-2">
+                        <button type="button" onClick={() => setYmPick(y => y - 1)} className="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-500 text-lg leading-none">‹</button>
+                        <span className="text-base font-bold text-gray-800">{ymPick}년</span>
+                        <button type="button" onClick={() => setYmPick(y => y + 1)} className="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-500 text-lg leading-none">›</button>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {Array.from({ length: 12 }, (_, i) => i + 1).map(m => {
+                          const cur = ymPick === year && m === month;
+                          const isNow = ymPick === today.getFullYear() && m === today.getMonth() + 1;
+                          return (
+                            <button key={m} type="button" onClick={() => pickYearMonth(ymPick, m)}
+                              className={`py-2 rounded-lg text-sm font-medium border ${cur ? 'bg-blue-600 text-white border-blue-600' : isNow ? 'border-blue-300 text-blue-700 hover:bg-blue-50' : 'border-transparent text-gray-700 hover:bg-gray-100'}`}>{m}월</button>
+                          );
+                        })}
+                      </div>
+                      <button type="button" onClick={() => pickYearMonth(today.getFullYear(), today.getMonth() + 1)}
+                        className="mt-2 w-full py-1.5 text-xs font-medium text-blue-600 border border-blue-200 rounded-lg hover:bg-blue-50">이번 달로</button>
+                    </div>
+                  </>
+                )}
+              </div>
               <button onClick={nextMonth}
                 onDragEnter={() => armFlip(1)} onDragOver={e => { if (chipDraggingRef.current) e.preventDefault(); }}
                 onDragLeave={clearFlip} onDrop={e => { e.preventDefault(); endChipDrag(); }}
