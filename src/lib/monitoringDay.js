@@ -44,34 +44,40 @@ export function buildZoneOrderRank(zones) {
 // 휴일·주말에 걸려 옮겨야 하는 측정은 '가장 일정이 적은 날'로 보낸다 — 두 번 계산한다.
 //   1) 원래 날짜(근무일)에 잡히는 일정과 수동으로 옮긴 일정의 날짜별 개수를 센다.
 //   2) 그 개수를 기준으로, 휴일·주말에 걸린 측정을 측정주기 창 안에서 가장 한가한 근무일로 배치한다.
-export function buildScheduleByDate(zones, scheduleAvoid, zoneOrderRank) {
+//      groups(일정 관리의 폴더 [{ id, zoneIds }])를 주면 같은 폴더의 구역이 이미 잡힌 날을 먼저 골라 그룹끼리 묶이게 한다.
+export function buildScheduleByDate(zones, scheduleAvoid, zoneOrderRank, groups = []) {
+  const groupOf = {};
+  (groups || []).forEach(g => (g?.zoneIds || []).forEach(id => { if (groupOf[String(id)] == null) groupOf[String(id)] = g.id; }));
+  const gidOf = (zone) => groupOf[String(zone.id)] ?? null;
   const byName = {};
   zones.forEach(zone => {
     if (!zone.schedule_start) return;
     const key = `${zone.category}|||${zone.name}`;
     (byName[key] || (byName[key] = [])).push(zone);
   });
-  const groups = Object.values(byName);
-  groups.forEach(groupZones => groupZones.sort((a, b) =>
+  const nameGroups = Object.values(byName);
+  nameGroups.forEach(groupZones => groupZones.sort((a, b) =>
     (a.schedule_start || '').localeCompare(b.schedule_start || '')
     || (GRADE_PRIORITY[b.grade] || 0) - (GRADE_PRIORITY[a.grade] || 0)
   ));
-  const load = {};
-  groups.forEach(groupZones => {
+  const load = {}, groupLoad = {};
+  nameGroups.forEach(groupZones => {
     const used = new Set();
     groupZones.forEach(zone => {
+      const gid = gidOf(zone);
       calcMeasurements(zone, scheduleAvoid, used).forEach(m => {
         if (m.shifted) return;
         const key = format(m.date, 'yyyy-MM-dd');
         load[key] = (load[key] || 0) + 1;
+        if (gid != null) { const gl = groupLoad[gid] || (groupLoad[gid] = {}); gl[key] = (gl[key] || 0) + 1; }
       });
     });
   });
   const map = {};
-  groups.forEach(groupZones => {
+  nameGroups.forEach(groupZones => {
     const used = new Set();
     groupZones.forEach(zone => {
-      calcMeasurements(zone, scheduleAvoid, used, load).forEach(m => {
+      calcMeasurements(zone, scheduleAvoid, used, { load, groupLoad, groupId: gidOf(zone) }).forEach(m => {
         const key = format(m.date, 'yyyy-MM-dd');
         if (!map[key]) map[key] = [];
         map[key].push({ zone, measurement: m });

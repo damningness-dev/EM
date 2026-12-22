@@ -191,17 +191,20 @@ function adjustToWorkingDay(date, bounds, holidayMap, allowWeekend = false, allo
   return date;
 }
 
-// 휴일·주말에 걸린 측정을 옮길 날 고르기 — 측정주기 창(bounds) 안의 근무일 중 이미 잡힌 일정이 가장 적은 날.
-// 같으면 원래 날짜에 가까운 날, 그다음 앞쪽 날. 같은 구역(이름)이 이미 쓴 날(used)과 앞 회차 이전(after)은 피한다.
-function pickLeastBusyWorkingDay(base, bounds, holidayMap, allowWeekend, allowHoliday, load, used, after) {
+// 휴일·주말에 걸린 측정을 옮길 날 고르기 — 측정주기 창(bounds) 안의 근무일 중
+//   1) 같은 그룹(일정 관리의 폴더) 구역이 이미 많이 잡힌 날(그룹끼리 묶이게) → 2) 전체 일정이 가장 적은 날 →
+//   3) 원래 날짜에 가까운 날 → 4) 앞쪽 날. 같은 구역(이름)이 이미 쓴 날(used)과 앞 회차 이전(after)은 피한다.
+function pickLeastBusyWorkingDay(base, bounds, holidayMap, allowWeekend, allowHoliday, load, used, after, groupLoad = null) {
   let best = null, bestKey = null;
   for (let d = new Date(bounds.min); d <= bounds.max; d = addDays(d, 1)) {
     if (!isWorkingDay(d, holidayMap, allowWeekend, allowHoliday)) continue;
     if (after && d <= after) continue;
     const ds = format(d, 'yyyy-MM-dd');
     if (used && used.has(ds)) continue;
-    const key = [load[ds] || 0, Math.abs(Math.round((d - base) / 86400000)), d < base ? 0 : 1];
-    if (!bestKey || key[0] < bestKey[0] || (key[0] === bestKey[0] && (key[1] < bestKey[1] || (key[1] === bestKey[1] && key[2] < bestKey[2])))) { best = new Date(d); bestKey = key; }
+    const key = [-(groupLoad?.[ds] || 0), load[ds] || 0, Math.abs(Math.round((d - base) / 86400000)), d < base ? 0 : 1];
+    let better = !bestKey;
+    for (let i = 0; !better && i < key.length; i++) { if (key[i] !== bestKey[i]) { better = key[i] < bestKey[i]; break; } }
+    if (better) { best = new Date(d); bestKey = key; }
   }
   return best;
 }
@@ -210,9 +213,11 @@ function pickLeastBusyWorkingDay(base, bounds, holidayMap, allowWeekend, allowHo
 // usedDates: 같은 날 중복을 막기 위해 이미 사용한 날짜('yyyy-MM-dd') Set.
 //   null이면 이 구역만의 새 Set을 쓴다. 여러 구역(같은 구역명의 P1/P2/P3…)의
 //   중복까지 막으려면 호출측에서 공유 Set을 넘긴다.
-// loadMap(선택): 날짜별로 이미 잡힌 일정 수 { 'yyyy-MM-dd': n } — 주면 휴일·주말에 걸린 측정을 '바로 전 근무일' 대신
-//   측정주기 창 안에서 일정이 가장 적은 근무일로 옮기고, 옮긴 만큼 loadMap에 더한다(여러 구역이 한 날로 몰리지 않게).
-export function calcMeasurements(zone, holidayMap = {}, usedDates = null, loadMap = null) {
+// balance(선택): { load: { 'yyyy-MM-dd': n }, groupLoad: { 그룹id: { 'yyyy-MM-dd': n } }, groupId } — 주면 휴일·주말에 걸린 측정을
+//   '바로 전 근무일' 대신 측정주기 창 안에서 같은 그룹이 있는 날 → 일정이 가장 적은 근무일로 옮기고, 옮긴 만큼 개수에 더한다.
+export function calcMeasurements(zone, holidayMap = {}, usedDates = null, balance = null) {
+  const loadMap = balance?.load || null;
+  const gLoad = balance?.groupId != null ? (balance.groupLoad[balance.groupId] || (balance.groupLoad[balance.groupId] = {})) : null;
   if (!zone.schedule_start) return [];
   const spec = zoneSpec(zone);
   if (!spec) return [];
@@ -280,7 +285,7 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null, loadMa
       } else {
         const bounds = getDragBounds({ type: ptype, baseDate: effectiveBaseDate, spanMonths }, holidayMap);
         shifted = !isWorkingDay(effectiveBaseDate, holidayMap, allowWeekend, allowHoliday);
-        const balanced = shifted && loadMap ? pickLeastBusyWorkingDay(effectiveBaseDate, bounds, holidayMap, allowWeekend, allowHoliday, loadMap, used, prevScheduled) : null;
+        const balanced = shifted && loadMap ? pickLeastBusyWorkingDay(effectiveBaseDate, bounds, holidayMap, allowWeekend, allowHoliday, loadMap, used, prevScheduled, gLoad) : null;
         scheduledDate = balanced || adjustToWorkingDay(effectiveBaseDate, bounds, holidayMap, allowWeekend, allowHoliday);
       }
       // 순서·중복 보정은 수동으로 옮겨둔 회차(override)에도 똑같이 적용한다.
@@ -302,7 +307,7 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null, loadMa
       // (이 날짜를 사용한 것으로 표시하지도 않아, 같은 구역명의 다른 일정이 그 날을 쓸 수 있다).
       if (closedAt && format(scheduledDate, 'yyyy-MM-dd') > closedAt) return measurements;
       used.add(format(scheduledDate, 'yyyy-MM-dd'));
-      if (loadMap && shifted) { const k = format(scheduledDate, 'yyyy-MM-dd'); loadMap[k] = (loadMap[k] || 0) + 1; }
+      if (loadMap && shifted) { const k = format(scheduledDate, 'yyyy-MM-dd'); loadMap[k] = (loadMap[k] || 0) + 1; if (gLoad) gLoad[k] = (gLoad[k] || 0) + 1; }
       prevScheduled = scheduledDate;
 
       lastBaseDate = new Date(baseDate);

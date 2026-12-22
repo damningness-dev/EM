@@ -990,7 +990,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
 
   // Schedule events by date string (all dates, no month filter)
   // 용수 구역은 '용수모니터링 일정' 메뉴로 옮겨졌으므로 이 달력의 일정·진행률에서는 뺀다
-  const scheduleByDate = useMemo(() => buildScheduleByDate(zones.filter(z => !isWaterZone(z)), scheduleAvoid, zoneOrderRank), [zones, scheduleAvoid, scheduleConfig, zoneOrderRank]);
+  const scheduleByDate = useMemo(() => buildScheduleByDate(zones.filter(z => !isWaterZone(z)), scheduleAvoid, zoneOrderRank, groups), [zones, scheduleAvoid, scheduleConfig, zoneOrderRank, groups]);
 
   // 특정 구역/회차가 (이동 전) 현재 어느 날짜에 배치돼 있는지 조회 — 변경 알람에 "이전 날짜"를 표시하기 위함
   function currentDateOf(zoneId, num) {

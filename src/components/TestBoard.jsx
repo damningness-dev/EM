@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { fetchWeeklyDuty, fetchWeeklyBoard, saveWeeklyBoard, syncAfterChange, fetchZones, fetchHolidays, fetchBlockedDates, fetchScheduleConfig, fetchTempSchedules, fetchTeamRecords, fetchBoardDone, setBoardDone, saveWeeklyDuty, fetchBoardNotes, saveBoardNote, deleteBoardNote, fetchBoardStages, setBoardStage, fetchMyTasks, saveMyTask, deleteMyTask, fetchUsagePoints, upsertUsagePoint } from '../lib/api';
+import { fetchWeeklyDuty, fetchWeeklyBoard, saveWeeklyBoard, syncAfterChange, fetchZones, fetchHolidays, fetchBlockedDates, fetchScheduleConfig, fetchTempSchedules, fetchTeamRecords, fetchBoardDone, setBoardDone, saveWeeklyDuty, fetchBoardNotes, saveBoardNote, deleteBoardNote, fetchBoardStages, setBoardStage, fetchMyTasks, saveMyTask, deleteMyTask, fetchUsagePoints, upsertUsagePoint, fetchGroups } from '../lib/api';
 import { buildHolidayMap, setScheduleConfig, totalCount } from '../lib/schedule';
-import { mergeScheduleConfig, buildZoneOrderRank, buildScheduleByDate, monitoringButtons } from '../lib/monitoringDay';
+import { mergeScheduleConfig, buildZoneOrderRank, buildScheduleByDate, monitoringButtons, isWaterZone } from '../lib/monitoringDay';
 import { boardTasksOn, scheduleLabel, ROTATION_UNITS, rotationState, rotationPool, rotationLabel, fmtDate } from '../lib/boardRotation';
 
 // 개인별 업무표(예전 TEST 메뉴) — 직원 목록을 가로 칸으로 펼친 뒤
@@ -135,7 +135,12 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
   const monByDate = useMemo(() => {
     const avoid = { ...monHolidays };
     mon.blocked.forEach(d => { if (!avoid[d]) avoid[d] = '일정비우기'; });
-    return buildScheduleByDate(mon.zones, avoid, buildZoneOrderRank(mon.zones));
+    // 달력과 같은 날짜가 되도록 월별 모니터링(용수 제외)과 용수 구역을 따로 계산해 합친다(휴일 분산·그룹 묶기 기준이 같아야 함)
+    const nonWater = mon.zones.filter(z => !isWaterZone(z)), water = mon.zones.filter(z => isWaterZone(z));
+    const a = buildScheduleByDate(nonWater, avoid, buildZoneOrderRank(nonWater), mon.groups || []);
+    const b = buildScheduleByDate(water, avoid, buildZoneOrderRank(water));
+    Object.entries(b).forEach(([d, arr]) => { a[d] = [...(a[d] || []), ...arr]; });
+    return a;
   }, [mon, monHolidays]);
   const monTempByDate = useMemo(() => {
     const m = {};
@@ -148,11 +153,11 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
   const adminRef = useRef(adminUnlocked);
   useEffect(() => { adminRef.current = adminUnlocked; }, [adminUnlocked]);
   function loadMonitoring() {
-    Promise.all([fetchZones(), fetchHolidays(), fetchBlockedDates(), fetchScheduleConfig(), fetchTempSchedules()]).then(([zones, holidayDefs, blocked, cfg, temps]) => {
+    Promise.all([fetchZones(), fetchHolidays(), fetchBlockedDates(), fetchScheduleConfig(), fetchTempSchedules(), fetchGroups().catch(() => [])]).then(([zones, holidayDefs, blocked, cfg, temps, groups]) => {
       setScheduleConfig(mergeScheduleConfig(cfg)); // 일정 계산 함수가 읽는 주기 설정
       setMon({
         zones: (zones || []).map(z => z.category === '청정등급' ? { ...z, category: '공조' } : z),
-        holidayDefs: holidayDefs || [], blocked: [...(blocked || [])], temps: temps || [],
+        holidayDefs: holidayDefs || [], blocked: [...(blocked || [])], temps: temps || [], groups: Array.isArray(groups) ? groups : [],
       });
     }).catch(() => {});
   }
