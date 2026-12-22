@@ -1307,6 +1307,16 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
                                       onDoubleClick={e => { e.stopPropagation(); setEditingGroupKey(group.key); setEditingGroupName(group.name); }}
                                     >{group.name}</span>
                                   )}
+                                  {/* 측정 포인트가 하나도 입력되지 않은 구역(통합 분류는 통합 포인트) — 일정·포인트 합계·예상 소요에서 빠지므로 눈에 띄게 */}
+                                  {(() => {
+                                    const z = activeZone || firstZone;
+                                    if (!z || editingGroupKey === group.key) return null;
+                                    const n = (f) => Number(getZoneValue(z, f)) || 0;
+                                    const pts = COMBINED_CATS.includes(group.category) ? n('points_float') : n('points_float') + n('points_fall') + n('points_surface') + n('points_particle');
+                                    return pts > 0 ? null : (
+                                      <span className={`shrink-0 text-[10px] font-bold ${sel ? 'text-yellow-200' : 'text-red-600'}`} title="▶를 눌러 펼친 뒤 부유균·낙하균·표면균·부유입자 칸에 포인트 수를 입력하세요">**** 포인트 입력 필요 ****</span>
+                                    );
+                                  })()}
                                 </div>
                               );
                             }
