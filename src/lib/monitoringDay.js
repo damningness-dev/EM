@@ -1,7 +1,7 @@
 // 월별 모니터링 일정(구역별 측정 일정)을 날짜별로 계산하는 공용 함수.
 // 달력(CalendarView)과 TEST 업무 배치판의 [환경모니터링] 구역이 같은 규칙으로 같은 결과를 보게 하려고 한곳에 둔다.
 import { format } from 'date-fns';
-import { calcMeasurements, GRADE_PRIORITY, DEFAULT_SCHEDULE_SPECS, getMajorCat, getDragBounds } from './schedule';
+import { calcMeasurements, GRADE_PRIORITY, DEFAULT_SCHEDULE_SPECS, getMajorCat, getDragBounds, zoneAutoSig } from './schedule';
 
 // 저장된 주기 설정을 기본 설정 위에 합친다(기본 분류 + 사용자가 추가한 소분류, __major 같은 메타 키 보존).
 export function mergeScheduleConfig(backend) {
@@ -66,7 +66,7 @@ export function buildScheduleByDate(zones, scheduleAvoid, zoneOrderRank, groups 
     groupZones.forEach(zone => {
       const gid = gidOf(zone);
       calcMeasurements(zone, scheduleAvoid, used).forEach(m => {
-        if (m.shifted) return;
+        if (m.shifted && m.auto !== 'frozen') return; // 고정해 둔 휴일 이동 날짜는 이미 정해진 일정으로 센다
         const key = format(m.date, 'yyyy-MM-dd');
         load[key] = (load[key] || 0) + 1;
         if (gid != null) { const gl = groupLoad[gid] || (groupLoad[gid] = {}); gl[key] = (gl[key] || 0) + 1; }
@@ -88,6 +88,33 @@ export function buildScheduleByDate(zones, scheduleAvoid, zoneOrderRank, groups 
     (zoneOrderRank[a.zone.id] ?? 1e9) - (zoneOrderRank[b.zone.id] ?? 1e9) || a.zone.name.localeCompare(b.zone.name)
   ));
   return map;
+}
+
+// 이번 계산에서 새로 고른 휴일 이동 날짜(measurement.auto === 'new') → { zoneId: { 회차: 'yyyy-MM-dd' } }
+// 이미 같은 값으로 고정돼 있는 것은 빼서, 고정 → 다시 계산이 반복되지 않게 한다.
+export function collectNewAutoShift(scheduleByDate) {
+  const out = {};
+  Object.entries(scheduleByDate || {}).forEach(([ds, arr]) => (arr || []).forEach(({ zone, measurement: m }) => {
+    if (m?.auto !== 'new') return;
+    const cur = zone.auto_shift && zone.auto_shift.sig === zoneAutoSig(zone) ? zone.auto_shift.dates?.[m.num] : null;
+    if (cur === ds) return;
+    (out[zone.id] || (out[zone.id] = {}))[m.num] = ds;
+  }));
+  return out;
+}
+// 새로 고른 날짜를 구역에 고정값으로 합친다(바뀐 구역만 새 객체). 바뀐 게 없으면 같은 배열을 돌려준다.
+export function applyAutoShift(zones, add) {
+  if (!add || !Object.keys(add).length) return zones;
+  let changed = false;
+  const next = zones.map(z => {
+    const a = add[z.id];
+    if (!a) return z;
+    const sig = zoneAutoSig(z);
+    const base = z.auto_shift && z.auto_shift.sig === sig ? (z.auto_shift.dates || {}) : {};
+    changed = true;
+    return { ...z, auto_shift: { sig, dates: { ...base, ...a } } };
+  });
+  return changed ? next : zones;
 }
 
 // 용수 구역(대분류 '용수', 소분류 포함)은 월별 모니터링 일정이 아니라 '용수모니터링 일정' 메뉴에서 보고 관리한다.

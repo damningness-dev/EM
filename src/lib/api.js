@@ -92,6 +92,10 @@ export async function scanDeletedZones(opts = {}) {
 export async function restoreDeletedZones(ids) {
   return api.invoke('zones:restoreDeleted', { ids });
 }
+// 휴일 이동 날짜 고정값만 저장(다른 내용은 건드리지 않음) — entries: [{ id, auto_shift }]
+export async function setZonesAutoShift(entries) {
+  return api.invoke('zones:setAutoShift', entries);
+}
 export async function upsertZone(zone) {
   return api.invoke('zones:upsert', zone);
 }

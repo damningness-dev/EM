@@ -3287,6 +3287,22 @@ function registerHandlers() {
     return zone;
   });
 
+  // 휴일·주말에 걸려 옮긴 측정 날짜의 고정값(auto_shift)만 저장 — 달력이 처음 고른 날짜를 기억해
+  // 다른 일정을 손으로 옮겨도 이 날짜들이 다시 섞이지 않게 한다. 구역의 다른 내용은 건드리지 않는다.
+  ipcMain.handle('zones:setAutoShift', (_e, entries) => {
+    if (!Array.isArray(entries) || !entries.length) return { ok: true, count: 0 };
+    const data = loadData();
+    let count = 0;
+    entries.forEach(en => {
+      const z = (data.zones || []).find(x => String(x.id) === String(en?.id));
+      if (!z || !en.auto_shift || typeof en.auto_shift !== 'object') return;
+      z.auto_shift = { sig: String(en.auto_shift.sig || ''), dates: { ...(en.auto_shift.dates || {}) } };
+      count++;
+    });
+    if (count) saveData(data);
+    return { ok: true, count };
+  });
+
   // ── 삭제한 구역 되살리기 ──
   // 공유 Gist는 올릴 때마다 이전 내용이 '수정 기록(revision)'으로 남는다. 최근 기록을 거꾸로 훑어서, 지금 데이터에는 없는데
   // 예전 기록에는 있던 구역을(가장 최근 모습으로) 찾아 준다. 측정 데이터(monitoringData)와 일정그룹 소속도 함께 되살린다.

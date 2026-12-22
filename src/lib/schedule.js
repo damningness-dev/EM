@@ -215,6 +215,13 @@ function pickLeastBusyWorkingDay(base, bounds, holidayMap, allowWeekend, allowHo
 //   중복까지 막으려면 호출측에서 공유 Set을 넘긴다.
 // balance(선택): { load: { 'yyyy-MM-dd': n }, groupLoad: { 그룹id: { 'yyyy-MM-dd': n } }, groupId } — 주면 휴일·주말에 걸린 측정을
 //   '바로 전 근무일' 대신 측정주기 창 안에서 같은 그룹이 있는 날 → 일정이 가장 적은 근무일로 옮기고, 옮긴 만큼 개수에 더한다.
+// 휴일·주말 때문에 옮겨 둔 날짜를 고정해 두는 값(zone.auto_shift = { sig, dates: { 회차: 'yyyy-MM-dd' } })의 기준.
+// 시작일·시작 회차·등급·분류·요일/날짜 규칙이 바뀌면 sig가 달라져 고정값을 버리고 규칙대로 다시 고른다.
+export function zoneAutoSig(zone) {
+  return [zone.schedule_start || '', zone.start_num || 1, zone.grade || '', zone.category || '',
+    JSON.stringify(zone.monthly_weekday_rule || null), JSON.stringify(zone.monthly_day_rule || null), JSON.stringify(zone.custom_spec || null)].join('|');
+}
+
 export function calcMeasurements(zone, holidayMap = {}, usedDates = null, balance = null) {
   const loadMap = balance?.load || null;
   const gLoad = balance?.groupId != null ? (balance.groupLoad[balance.groupId] || (balance.groupLoad[balance.groupId] = {})) : null;
@@ -223,6 +230,8 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null, balanc
   if (!spec) return [];
 
   const overrides = zone.schedule_overrides || {};
+  // 고정해 둔 휴일 이동 날짜 — 다른 일정을 손으로 옮겨도 이 날짜는 그대로 둔다(최적화·새 일정 때만 다시 고름)
+  const autoDates = zone.auto_shift && zone.auto_shift.sig === zoneAutoSig(zone) ? (zone.auto_shift.dates || {}) : {};
   const weekdayRule = zone.monthly_weekday_rule || null;
   // 매월 N일 규칙(monthly_day_rule: { day: 1~31 | 'last' }) — 월 단위 측정을 그 달의 N일(없는 날이면 말일)에 둔다
   const dayRule = zone.monthly_day_rule || null;
@@ -293,13 +302,24 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null, balanc
       const hasValidOverride = rawOverride && isOverrideValid(rawOverride, effectiveBaseDate, ptype, spanMonths, holidayMap);
       let scheduledDate;
       let shifted = false; // 원래 날짜가 휴일·주말이라 다른 날로 옮겼는지
+      let auto = null; // 'frozen' 고정해 둔 날짜 사용 / 'new' 이번에 새로 고른 날짜(고정 대상)
       if (hasValidOverride) {
         scheduledDate = rawOverride;
       } else {
         const bounds = getDragBounds({ type: ptype, baseDate: effectiveBaseDate, spanMonths }, holidayMap);
         shifted = !isWorkingDay(effectiveBaseDate, holidayMap, allowWeekend, allowHoliday);
-        const balanced = shifted && loadMap ? pickLeastBusyWorkingDay(effectiveBaseDate, bounds, holidayMap, allowWeekend, allowHoliday, loadMap, used, prevScheduled, gLoad) : null;
-        scheduledDate = balanced || adjustToWorkingDay(effectiveBaseDate, bounds, holidayMap, allowWeekend, allowHoliday);
+        let frozen = null;
+        if (shifted && autoDates[key]) {
+          const fd = new Date(autoDates[key] + 'T00:00:00');
+          if (!isNaN(fd) && fd >= bounds.min && fd <= bounds.max && isWorkingDay(fd, holidayMap, allowWeekend, allowHoliday)
+            && !(prevScheduled && fd <= prevScheduled) && !used.has(autoDates[key])) frozen = fd;
+        }
+        if (frozen) { scheduledDate = frozen; auto = 'frozen'; }
+        else {
+          const balanced = shifted && loadMap ? pickLeastBusyWorkingDay(effectiveBaseDate, bounds, holidayMap, allowWeekend, allowHoliday, loadMap, used, prevScheduled, gLoad) : null;
+          scheduledDate = balanced || adjustToWorkingDay(effectiveBaseDate, bounds, holidayMap, allowWeekend, allowHoliday);
+          if (shifted) auto = 'new';
+        }
       }
       // 순서·중복 보정은 수동으로 옮겨둔 회차(override)에도 똑같이 적용한다.
       // 예전에는 override면 그 날짜를 그대로 썼는데, 앞 회차를 뒤로 미뤘을 때
@@ -320,7 +340,7 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null, balanc
       // (이 날짜를 사용한 것으로 표시하지도 않아, 같은 구역명의 다른 일정이 그 날을 쓸 수 있다).
       if (closedAt && format(scheduledDate, 'yyyy-MM-dd') > closedAt) return measurements;
       used.add(format(scheduledDate, 'yyyy-MM-dd'));
-      if (loadMap && shifted) { const k = format(scheduledDate, 'yyyy-MM-dd'); loadMap[k] = (loadMap[k] || 0) + 1; if (gLoad) gLoad[k] = (gLoad[k] || 0) + 1; }
+      if (loadMap && shifted && auto === 'new') { const k = format(scheduledDate, 'yyyy-MM-dd'); loadMap[k] = (loadMap[k] || 0) + 1; if (gLoad) gLoad[k] = (gLoad[k] || 0) + 1; }
       prevScheduled = scheduledDate;
 
       lastBaseDate = new Date(baseDate);
@@ -333,6 +353,7 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null, balanc
         isFirst: num === startNum,
         isLast: num === total,
         shifted,
+        auto,
       });
       num++;
 

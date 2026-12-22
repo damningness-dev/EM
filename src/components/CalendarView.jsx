@@ -1,8 +1,8 @@
 import { useState, useEffect, useMemo, useCallback, useRef, useImperativeHandle, forwardRef, Fragment } from 'react';
 import { fetchCalibration, fetchZones, fetchAnnualPlan, upsertZone, fetchGroups, upsertGroup, deleteGroup, fetchHolidays, fetchCompletions, setCompletion, deleteCompletion, fetchScheduleAssignees, setScheduleAssignee, fetchMembers, fetchTempSchedules, addTempSchedule, deleteTempSchedule, updateTempSchedule, fetchScheduleConfig, saveScheduleConfig, backfillZonePointsFromMonitoring, fetchBlockedDates, setBlockedDate, fetchTodos, upsertTodo, deleteTodo, syncGetConfig, syncUpload, exportScheduleExcelTable, printDoc } from '../lib/api';
-import { fetchWeeklyBoard, fetchWeeklyDuty } from '../lib/api';
+import { fetchWeeklyBoard, fetchWeeklyDuty, setZonesAutoShift } from '../lib/api';
 import { boardTasksOn, workerDot } from '../lib/boardRotation';
-import { mergeScheduleConfig, buildZoneOrderRank, buildScheduleByDate, buildMonitorRows, isWaterZone } from '../lib/monitoringDay';
+import { mergeScheduleConfig, buildZoneOrderRank, buildScheduleByDate, buildMonitorRows, isWaterZone, collectNewAutoShift, applyAutoShift } from '../lib/monitoringDay';
 import { publishTeamRecords, fetchTeamRecords, adminSetTeamRecord, fetchTeams, setCurrentMemberOnMain, syncAfterChange } from '../lib/api';
 import { parseISO, differenceInDays, format } from 'date-fns';
 import { calcEndDate, totalCount, zoneSpec, getDragBounds, NEXT_GRADE, GRADE_PRIORITY, NTH_LABEL, DOW_LABEL, buildHolidayMap, computeCascadeSchedules, optimizeMonthSchedule, setScheduleConfig, DEFAULT_SCHEDULE_SPECS, MAJOR_CATS, getMajorCat, isCombinedCat } from '../lib/schedule';
@@ -997,6 +997,26 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
   // Schedule events by date string (all dates, no month filter)
   // 용수 구역은 '용수모니터링 일정' 메뉴로 옮겨졌으므로 이 달력의 일정·진행률에서는 뺀다
   const scheduleByDate = useMemo(() => buildScheduleByDate(zones.filter(z => !isWaterZone(z)), scheduleAvoid, zoneOrderRank, groups), [zones, scheduleAvoid, scheduleConfig, zoneOrderRank, groups]);
+  // 휴일·주말 때문에 새로 고른 날짜는 바로 구역에 고정한다(auto_shift). 그래야 다른 일정을 손으로 옮겨도
+  // 이 날짜들이 다시 섞이지 않는다. 다시 고르는 때: 일정 최적화, 새 구역·시작일·요일 규칙 변경, 고정한 날이 휴일이 된 경우.
+  //  - 저장 안 한 초안이 없으면 바로 저장(관리자)하고 '마지막 저장 상태'에도 반영해 변경으로 치지 않는다.
+  //  - 초안이 있으면 초안에 넣어 두고 "일정 저장하기" 때 함께 저장된다.
+  useEffect(() => {
+    if (!zones.length) return;
+    const add = collectNewAutoShift(scheduleByDate);
+    const next = applyAutoShift(zones, add);
+    if (next === zones) return;
+    const t = setTimeout(() => {
+      setZones(next);
+      const snap = savedSnapshotRef.current;
+      if (changeLog.length === 0 && snap) {
+        const byId = new Map(next.map(z => [z.id, z]));
+        savedSnapshotRef.current = { ...snap, zones: snap.zones.map(z => (add[z.id] ? byId.get(z.id) || z : z)) };
+        if (adminUnlocked) setZonesAutoShift(next.filter(z => add[z.id]).map(z => ({ id: z.id, auto_shift: z.auto_shift }))).catch(() => {});
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, [scheduleByDate]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 특정 구역/회차가 (이동 전) 현재 어느 날짜에 배치돼 있는지 조회 — 변경 알람에 "이전 날짜"를 표시하기 위함
   function currentDateOf(zoneId, num) {
@@ -1433,10 +1453,34 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
     try { localStorage.setItem('em-daily-capacities', JSON.stringify(optimizeCapacities)); } catch {}
     setOptimizing(true);
     try {
+      // ① 이 달에 고정해 둔 휴일 이동 날짜를 풀고, 규칙(같은 그룹 → 한가한 근무일)대로 다시 골라 고정한다
+      const pre = `${year}-${String(month).padStart(2, '0')}-`;
+      let base = zones.map(z => {
+        const d = z.auto_shift?.dates;
+        if (!d) return z;
+        const kept = Object.fromEntries(Object.entries(d).filter(([, v]) => !String(v).startsWith(pre)));
+        return Object.keys(kept).length === Object.keys(d).length ? z : { ...z, auto_shift: { ...z.auto_shift, dates: kept } };
+      });
+      base = applyAutoShift(base, collectNewAutoShift(buildScheduleByDate(base.filter(z => !isWaterZone(z)), scheduleAvoid, zoneOrderRank, groups)));
+      const autoLogs = [];
+      base.forEach(z => {
+        const before = zones.find(o => o.id === z.id)?.auto_shift?.dates || {};
+        Object.entries(z.auto_shift?.dates || {}).forEach(([num, d]) => {
+          if (d.startsWith(pre) && before[num] && before[num] !== d) autoLogs.push(`${z.name}[${z.grade}] ${num}회차(휴일 이동): ${before[num]} → ${d}`);
+        });
+      });
+      // ② 그다음 기존 최적화(그룹 → 하루 용량 → 빈 날 채우기)
       const overrides = optimizeMonthSchedule({
-        zones, tempSchedules, completions, year, month, capacities: caps, holidayMap: scheduleAvoid, namedGroups: groups,
+        zones: base, tempSchedules, completions, year, month, capacities: caps, holidayMap: scheduleAvoid, namedGroups: groups,
       });
       const zoneIds = Object.keys(overrides);
+      if (!zoneIds.length && autoLogs.length) {
+        setZones(base);
+        autoLogs.forEach(msg => logChange(msg));
+        showSuccess(`휴일에 걸린 일정 ${autoLogs.length}건을 다시 배치했습니다. "일정 저장하기"를 눌러야 반영됩니다.`);
+        setOptimizePopup(false);
+        return;
+      }
       if (!zoneIds.length) {
         showSuccess('재배치가 필요한 일정이 없습니다.');
         setOptimizePopup(false);
@@ -1446,7 +1490,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
       const updates = [];
       const moveLogs = [];
       for (const zid of zoneIds) {
-        const zone = zones.find(z => String(z.id) === String(zid));
+        const zone = base.find(z => String(z.id) === String(zid));
         if (!zone) continue;
         Object.entries(overrides[zid]).forEach(([num, toDate]) => {
           const fromDate = currentDateOf(zid, Number(num));
@@ -1456,8 +1500,9 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
         const u = { ...zone, schedule_overrides: { ...(zone.schedule_overrides || {}), ...overrides[zid] } };
         updates.push(u);
       }
-      setZones(prev => prev.map(z => updates.find(u => u.id === z.id) || z));
-      moveLogs.forEach(msg => logChange(msg));
+      setZones(base.map(z => updates.find(u => u.id === z.id) || z));
+      [...autoLogs, ...moveLogs].forEach(msg => logChange(msg));
+      movedCount += autoLogs.length;
       showSuccess(`${year}년 ${month}월 일정 ${movedCount}건을 재배치했습니다. "일정 저장하기"를 눌러야 반영됩니다.`);
       setOptimizePopup(false);
     } finally {
