@@ -1265,18 +1265,35 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
   // 분기·반기·년 창으로 다른 달에서 넘어온 회차(carried)는 목록에는 보이지만 이번 달 일정 건수·진행률에는 세지 않는다.
   // 측정 포인트 집계 — pre로 시작하는 날짜(예: '2026-12-' 한 달, '2026-' 한 해)의 종류별 합계와 측정한 날 수.
   // 달력 칸의 포인트 칩과 같은 기준: 부유균·낙하균·표면균·부유입자, 질소·압축공기는 대분류별 통합 값, 임시일정 포함.
+  // 예상 소요시간 기준(분) — 이 PC에 기억. 일정 하나 = 이동 move + 포인트별 측정시간 합 + (포인트 수 − 1) × inner
+  //   포인트 수는 측정시간이 0보다 큰 종류의 포인트만 센다(정하지 않은 종류는 0분 → 시간 계산에서 빠짐)
+  const PT_TIME_DEFAULT = { move: 30, inner: 10, p: 1, f: 5, l: 1, s: 1, '질소가스': 30, '압축공기': 30 };
+  const [ptTime, setPtTime] = useState(() => { try { return { ...PT_TIME_DEFAULT, ...(JSON.parse(localStorage.getItem('em-pt-time')) || {}) }; } catch { return { ...PT_TIME_DEFAULT }; } });
+  const [ptTimeEdit, setPtTimeEdit] = useState(false);
+  function savePtTime(next) { setPtTime(next); try { localStorage.setItem('em-pt-time', JSON.stringify(next)); } catch { /* 이번 화면에만 적용 */ } }
+  // 일정 하나(구역의 한 회차·임시일정 하나)의 예상 소요시간(분). counts: { p, f, l, s, '질소가스', ... }
+  function scheduleMinutes(counts) {
+    let pts = 0, measure = 0;
+    Object.entries(counts).forEach(([k, n]) => { const t = Number(ptTime[k]) || 0; if (n > 0 && t > 0) { pts += n; measure += n * t; } });
+    if (pts === 0) return 0;
+    return (Number(ptTime.move) || 0) + measure + (pts - 1) * (Number(ptTime.inner) || 0);
+  }
+  const fmtMin = (m) => { const h = Math.floor(m / 60), r = Math.round(m % 60); return h ? `${h.toLocaleString()}시간${r ? ` ${r}분` : ''}` : `${r}분`; };
+
   function pointStats(pre) {
     const v = { p: 0, f: 0, l: 0, s: 0 }, d = { p: new Set(), f: new Set(), l: new Set(), s: new Set() }, comb = {}, combD = {};
     const all = new Set();
+    let minutes = 0;
     const addStd = (ds, o) => {
       [['f', o.points_float], ['l', o.points_fall], ['s', o.points_surface], ['p', o.points_particle]].forEach(([k, n]) => { if (n > 0) { v[k] += n; d[k].add(ds); all.add(ds); } });
+      minutes += scheduleMinutes({ f: o.points_float || 0, l: o.points_fall || 0, s: o.points_surface || 0, p: o.points_particle || 0 });
     };
     Object.entries(scheduleByDate).forEach(([ds, arr]) => {
       if (!ds.startsWith(pre)) return;
       arr.forEach(({ zone }) => {
         if (isCombinedCat(zone.category, scheduleConfig)) {
           const major = getMajorCat(zone.category, scheduleConfig), n = zone.points_float || 0;
-          if (n > 0) { comb[major] = (comb[major] || 0) + n; (combD[major] = combD[major] || new Set()).add(ds); all.add(ds); }
+          if (n > 0) { comb[major] = (comb[major] || 0) + n; (combD[major] = combD[major] || new Set()).add(ds); all.add(ds); minutes += scheduleMinutes({ [major]: n }); }
         } else addStd(ds, zone);
       });
     });
@@ -1288,7 +1305,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
       { k: 'l', name: '낙하균', dot: 'bg-orange-500' }, { k: 's', name: '표면균', dot: 'bg-green-500' },
     ].map(r => ({ ...r, v: v[r.k], days: d[r.k].size }))
       .concat(Object.keys(comb).sort().map(m => ({ k: m, name: majorName[m] || m, dot: majorDot[m] || 'bg-gray-400', v: comb[m], days: combD[m].size })));
-    return { rows, total: rows.reduce((a, r) => a + r.v, 0), totalDays: all.size };
+    return { rows, total: rows.reduce((a, r) => a + r.v, 0), totalDays: all.size, minutes };
   }
   const countedRows = monitorRows.filter(r => !r.carried);
   const startCount = countedRows.filter(r => r.measurement.isFirst).length; // 이번 달에 시작하는(첫 측정) 일정
@@ -3697,6 +3714,27 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                     <span className="text-right font-bold text-gray-900 tabular-nums">{ms.total.toLocaleString()}<span className="text-[11px] font-normal text-gray-400 ml-0.5">포인트</span></span>
                     <span className="text-right w-16 tabular-nums font-semibold text-gray-700" title={`측정일 ${ms.totalDays}일 기준`}>{avg(ms.total, ms.totalDays)}<span className="text-[10px] font-normal text-gray-400 ml-0.5">/{ms.totalDays}일</span></span>
                   </div>
+                  {/* 예상 소요시간 — 일정 사이 이동 + 포인트 측정 + 같은 일정 안 포인트 사이 이동 */}
+                  <div className="px-4 py-2 bg-amber-50/60">
+                    <div className="flex items-center gap-2 text-sm">
+                      <span className="font-semibold text-amber-800">⏱ 예상 소요</span>
+                      <button type="button" onClick={() => setPtTimeEdit(v => !v)} title="계산 기준 바꾸기" className="text-[11px] text-gray-400 hover:text-blue-600">⚙</button>
+                      <span className="ml-auto font-bold text-gray-900 tabular-nums">{fmtMin(ms.minutes)}</span>
+                    </div>
+                    <div className="text-[11px] text-gray-500 text-right tabular-nums">일 평균 {ms.totalDays ? fmtMin(ms.minutes / ms.totalDays) : '0분'} <span className="text-gray-400">/{ms.totalDays}일</span></div>
+                    {ptTimeEdit && (
+                      <div className="mt-2 p-2 rounded-lg border border-amber-200 bg-white text-[11px] text-gray-600 space-y-1">
+                        {[['move', '일정 사이 이동'], ['inner', '같은 일정 안 포인트 사이 이동'], ['p', '부유입자 1포인트 측정'], ['f', '부유균 1포인트 측정'], ['l', '낙하균 1포인트 측정'], ['s', '표면균 1포인트 측정'], ['질소가스', '질소 1포인트 측정'], ['압축공기', '압축공기 1포인트 측정']].map(([k, l]) => (
+                          <label key={k} className="flex items-center gap-1.5">
+                            <span className="flex-1">{l}</span>
+                            <input type="number" min="0" value={ptTime[k]} onChange={e => savePtTime({ ...ptTime, [k]: Math.max(0, Number(e.target.value) || 0) })} className="w-14 border border-gray-300 rounded px-1 py-0.5 text-right" />분
+                          </label>
+                        ))}
+                        <p className="text-[10px] text-gray-400 leading-snug">일정 하나 = 이동 + 포인트별 측정시간 + (포인트 수−1)×포인트 사이 이동. 측정시간이 0분인 종류는 포인트 수에서도 빠집니다. 이 PC에만 저장됩니다.</p>
+                        <button type="button" onClick={() => savePtTime({ ...PT_TIME_DEFAULT })} className="text-[10px] text-blue-600 hover:underline">기본값으로</button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             );
@@ -3726,6 +3764,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                           <th className="px-2 py-2 text-left font-medium w-16">월</th>
                           {cols.map(c => <th key={c.k} className="px-2 py-2 text-right font-medium"><span className="inline-flex items-center gap-1"><span className={`w-2 h-2 rounded-full ${c.dot}`} />{c.name}</span></th>)}
                           <th className="px-2 py-2 text-right font-semibold text-gray-700">합계</th>
+                          <th className="px-2 py-2 text-right font-semibold text-amber-700" title="일정 사이 이동 + 포인트 측정 + 같은 일정 안 포인트 사이 이동(사이드바 ⚙에서 기준 변경)">⏱ 예상 소요</th>
                           <th className="px-2 py-2 text-right font-medium w-16">측정일</th>
                         </tr>
                       </thead>
@@ -3738,6 +3777,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                               <td className="px-2 py-1.5 font-medium">{m}월</td>
                               {cols.map(c => <td key={c.k} className="px-2 py-1.5 text-right tabular-nums">{(byK[c.k] || 0).toLocaleString()}</td>)}
                               <td className="px-2 py-1.5 text-right tabular-nums font-semibold">{st.total.toLocaleString()}</td>
+                              <td className="px-2 py-1.5 text-right tabular-nums text-amber-800 whitespace-nowrap">{st.minutes ? fmtMin(st.minutes) : '0'}</td>
                               <td className="px-2 py-1.5 text-right tabular-nums text-gray-500">{st.totalDays}</td>
                             </tr>
                           );
@@ -3748,18 +3788,21 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                           <td className="px-2 py-2">연 합계</td>
                           {cols.map(c => <td key={c.k} className="px-2 py-2 text-right tabular-nums">{c.v.toLocaleString()}</td>)}
                           <td className="px-2 py-2 text-right tabular-nums">{ys.total.toLocaleString()}</td>
+                          <td className="px-2 py-2 text-right tabular-nums text-amber-800 whitespace-nowrap">{fmtMin(ys.minutes)}</td>
                           <td className="px-2 py-2 text-right tabular-nums text-gray-500">{ys.totalDays}</td>
                         </tr>
                         <tr className="border-t border-gray-200 text-gray-700" title="측정이 있는 달 수로 나눈 한 달 평균">
                           <td className="px-2 py-1.5">월 평균</td>
                           {cols.map(c => <td key={c.k} className="px-2 py-1.5 text-right tabular-nums">{activeMonths ? r1(c.v / activeMonths) : 0}</td>)}
                           <td className="px-2 py-1.5 text-right tabular-nums font-semibold">{activeMonths ? r1(ys.total / activeMonths) : 0}</td>
+                          <td className="px-2 py-1.5 text-right tabular-nums text-amber-800 whitespace-nowrap">{activeMonths ? fmtMin(ys.minutes / activeMonths) : '0'}</td>
                           <td className="px-2 py-1.5 text-right text-[11px] text-gray-400">{activeMonths}개월</td>
                         </tr>
                         <tr className="border-t border-gray-200 text-gray-700" title="그 종류를 측정한 날 수로 나눈 하루 평균">
                           <td className="px-2 py-1.5">일 평균</td>
                           {cols.map(c => <td key={c.k} className="px-2 py-1.5 text-right tabular-nums">{c.days ? r1(c.v / c.days) : 0}<span className="text-[10px] text-gray-400 ml-0.5">/{c.days}일</span></td>)}
                           <td className="px-2 py-1.5 text-right tabular-nums font-semibold">{ys.totalDays ? r1(ys.total / ys.totalDays) : 0}</td>
+                          <td className="px-2 py-1.5 text-right tabular-nums text-amber-800 whitespace-nowrap">{ys.totalDays ? fmtMin(ys.minutes / ys.totalDays) : '0'}</td>
                           <td className="px-2 py-1.5 text-right text-[11px] text-gray-400">{ys.totalDays}일</td>
                         </tr>
                       </tfoot>
