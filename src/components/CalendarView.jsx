@@ -1788,6 +1788,37 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
 
   // 임시일정 날짜 옮기기 — 달력 칸이나 오른쪽 목록에서 끌어다 놓는다(초안 — "일정 저장하기"를 눌러야 반영)
   // 임시일정은 측정주기가 없으므로 어느 날짜로든 옮길 수 있고, 일정비우기로 지정한 날만 막는다.
+  // 두 날짜의 일정 교체 — 선택한 날(a)의 일정은 b로, b의 일정은 a로 옮긴다(초안, "일정 저장하기"로 반영).
+  // 옮길 수 없는 것(완료, 측정주기 범위 밖, 같은 구역의 앞뒤 회차 순서가 뒤바뀌는 경우, 같은 구역이 두 날 모두 있는 경우)은 제자리에 둔다.
+  function swapDays(a, b) {
+    if (!requireAdmin() || !a || !b || a === b) return;
+    if (blockedDates.has(a) || blockedDates.has(b)) { showError('일정비우기가 체크된 날과는 교체할 수 없습니다.'); return; }
+    const zoneMeas = {};
+    Object.entries(scheduleByDate).forEach(([ds, arr]) => arr.forEach(ev => { (zoneMeas[ev.zone.id] || (zoneMeas[ev.zone.id] = {}))[ev.measurement.num] = ds; }));
+    const moves = [], skipped = [];
+    const plan = (from, to) => (scheduleByDate[from] || []).forEach(({ zone, measurement: m }) => {
+      const label = `${zone.name}[${zone.grade}] ${m.num}회차`;
+      if (completions.has(`${zone.id}_${m.num}`)) { skipped.push(`${label} — 완료됨`); return; }
+      const zm = zoneMeas[zone.id] || {};
+      if (Object.values(zm).includes(to)) { skipped.push(`${label} — 같은 구역이 두 날 모두 있음`); return; }
+      const bd = getDragBounds(m, scheduleAvoid);
+      if (to < format(bd.min, 'yyyy-MM-dd') || to > format(bd.max, 'yyyy-MM-dd')) { skipped.push(`${label} — 측정주기 범위 밖`); return; }
+      const prev = zm[m.num - 1], next = zm[m.num + 1];
+      if ((prev && to <= prev) || (next && to >= next)) { skipped.push(`${label} — 앞뒤 회차 순서`); return; }
+      moves.push({ zoneId: zone.id, num: m.num, date: to });
+    });
+    plan(a, b); plan(b, a);
+    const tempMoves = tempSchedules.filter(t => !t.done && (t.date === a || t.date === b)).map(t => ({ id: t.id, name: t.name, from: t.date, to: t.date === a ? b : a }));
+    if (!moves.length && !tempMoves.length) { showError(skipped.length ? `교체할 수 있는 일정이 없습니다: ${skipped.slice(0, 5).join(', ')}` : '두 날짜 모두 옮길 일정이 없습니다.'); return; }
+    if (moves.length) applyMoves(moves);
+    if (tempMoves.length) {
+      setTempSchedules(prev => prev.map(t => { const mv = tempMoves.find(x => x.id === t.id); return mv ? { ...t, date: mv.to } : t; }));
+      tempMoves.forEach(mv => logChange(`임시일정 이동: ${mv.name} (${mv.from} → ${mv.to})`));
+    }
+    const n = moves.length + tempMoves.length;
+    showSuccess(`${a.slice(5).replace('-', '/')} ↔ ${b.slice(5).replace('-', '/')} 일정 ${n}건을 교체했습니다.${skipped.length ? ` (옮길 수 없는 ${skipped.length}건은 제자리: ${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? ' 외' : ''})` : ''} "일정 저장하기"를 눌러야 반영됩니다.`);
+  }
+
   function moveTempSchedule(tempId, toDate) {
     if (!requireAdmin()) return;
     const t = tempSchedules.find(x => String(x.id) === String(tempId));
@@ -3185,6 +3216,12 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                           )}
                         </div>
                       ) : null;
+                      // 날짜를 하나 골라 둔 상태면 다른 날짜 옆에 ⇄(교체) 버튼 — 누르면 두 날의 일정을 서로 바꾼다
+                      const swapBtn = adminUnlocked && selectedDay && selectedDay !== dateStr && !isOther ? (
+                        <button type="button" onClick={(e) => { e.stopPropagation(); swapDays(selectedDay, dateStr); }}
+                          title={`${selectedDay.slice(5).replace('-', '/')} 일정과 이 날 일정을 서로 교체`}
+                          className="cal-swap-btn print:hidden shrink-0 w-5 h-5 flex items-center justify-center rounded-full text-[11px] leading-none text-indigo-500 bg-indigo-50 border border-indigo-200 opacity-60 hover:opacity-100 hover:bg-indigo-600 hover:text-white">⇄</button>
+                      ) : null;
                       const blockedBadge = isBlocked
                         ? <span className="text-[9px] leading-none text-purple-600 bg-purple-100 px-1 py-0.5 rounded shrink-0">비움</span>
                         : null;
@@ -3234,6 +3271,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                         <div className="mb-0.5">
                           <div className="flex items-center gap-0.5">
                             <div className={dateNumClass}>{day}</div>
+                            {swapBtn}
                             {overtimeBtn}
                             <span className="text-[9px] leading-none text-red-500 truncate">{holidays[dateStr]}</span>
                             {blockedBadge}
@@ -3245,6 +3283,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                           {/* 날짜·연장/휴가 배지는 자기 폭만큼 확보(shrink-0), 포인트 칩은 남은 폭을 쓰며 오른쪽 끝에 붙는다 */}
                           <div className="flex items-center gap-0.5 shrink-0 min-h-6">
                             <div className={dateNumClass}>{day}</div>
+                            {swapBtn}
                             {overtimeBtn}
                             {blockedBadge}
                           </div>
