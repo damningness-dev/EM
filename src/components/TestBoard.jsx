@@ -823,10 +823,10 @@ export default function TestBoard({ adminUnlocked, currentMember, onOpenPage, on
     const hol = monHolidays[monDate];
     return (
       <div className="rounded-xl border border-gray-200 bg-white px-4 py-3 mb-4">
-        {/* 제목: ○○년 ○월 ○일 일일업무 — 양 끝 화살표로 하루씩 이동 */}
-        <div className="flex items-center justify-between gap-3 mb-3">
+        {/* 제목: ○○년 ○월 ○일 일일업무 — 제목 바로 양옆 화살표로 하루씩 이동 */}
+        <div className="flex items-center justify-center gap-3 mb-3">
           <button type="button" onClick={() => shift(-1)} title="전날" className="w-9 h-9 shrink-0 flex items-center justify-center rounded-full border border-gray-300 bg-white text-xl leading-none text-gray-600 hover:bg-gray-50">‹</button>
-          <h2 className="flex-1 text-center text-xl font-bold text-gray-800">
+          <h2 className="text-center text-xl font-bold text-gray-800">
             {base.getFullYear()}년 {base.getMonth() + 1}월 {base.getDate()}일 일일업무
             <span className={`ml-2 text-sm font-semibold ${base.getDay() === 0 || hol ? 'text-red-500' : base.getDay() === 6 ? 'text-blue-500' : 'text-gray-400'}`}>({DOW[base.getDay()]}요일){hol ? ` · ${hol}` : ''}</span>
           </h2>
