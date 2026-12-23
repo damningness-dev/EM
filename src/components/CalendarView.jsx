@@ -169,12 +169,18 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
   const [selectedDay, setSelectedDay] = useState(null);
   // 오른쪽 사이드바 접기(팝업 모드) — 접으면 달력이 넓어지고, 날짜를 누르면 그날 일정이 팝업으로 뜬다(이 PC에 기억)
   const [sidePopup, setSidePopup] = useState(() => { try { return localStorage.getItem('em-cal-side-popup') === '1'; } catch { return false; } });
+  // 팝업을 닫아도 날짜 선택은 그대로 둔다(그래야 다른 날짜의 ⇄로 일정 교체를 할 수 있다) — 닫은 날짜를 기억해 팝업만 숨긴다.
+  // 고른 날짜를 다시 누르면 팝업이 다시 열리고, 팝업이 닫힌 상태에서 Esc를 누르면 선택이 풀린다.
+  const [popupClosedFor, setPopupClosedFor] = useState(null);
   useEffect(() => {
     if (!sidePopup || !selectedDay) return;
-    const onKey = (e) => { if (e.key === 'Escape' && !document.querySelector('.fixed.z-\\[150\\], .fixed.z-\\[300\\]')) setSelectedDay(null); };
+    const onKey = (e) => {
+      if (e.key !== 'Escape' || document.querySelector('.fixed.z-\\[150\\], .fixed.z-\\[300\\]')) return;
+      if (popupClosedFor === selectedDay) setSelectedDay(null); else setPopupClosedFor(selectedDay);
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [sidePopup, selectedDay]);
+  }, [sidePopup, selectedDay, popupClosedFor]);
   function toggleSidePopup() { setSidePopup(v => { const n = !v; try { localStorage.setItem('em-cal-side-popup', n ? '1' : '0'); } catch { /* 이번 화면에만 적용 */ } return n; }); }
   const [yearPts, setYearPts] = useState(null); // 연간 측정 포인트 창(연도)
   const [monTab, setMonTab] = useState('all'); // 모니터링 현황 탭: all | done | pending
@@ -3162,7 +3168,11 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                 return (
                   <div
                     key={idx}
-                    onClick={() => setSelectedDay(dateStr === selectedDay ? null : dateStr)}
+                    onClick={() => {
+                      // 팝업 모드: 닫아 둔 선택 날짜를 다시 누르면 팝업을 다시 연다
+                      if (sidePopup && viewMode === 'calendar' && dateStr === selectedDay && popupClosedFor === dateStr) { setPopupClosedFor(null); return; }
+                      setSelectedDay(dateStr === selectedDay ? null : dateStr);
+                    }}
                     onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setDragOverDay(dateStr); }}
                     onDragLeave={(e) => {
                       if (!e.relatedTarget || !e.currentTarget.contains(e.relatedTarget)) setDragOverDay(null);
@@ -3465,15 +3475,15 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
         </div>
 
         {/* Sidebar — 팝업 모드(sidePopup)에서는 숨기고, 날짜를 고르면 같은 내용을 가운데 팝업으로 띄운다 */}
-        {(!sidePopup || viewMode !== 'calendar' || selectedDay) && (() => {
+        {(!sidePopup || viewMode !== 'calendar' || (selectedDay && popupClosedFor !== selectedDay)) && (() => {
           const asPopup = sidePopup && viewMode === 'calendar' && !!selectedDay;
           return (
         <div className={asPopup ? 'fixed inset-0 z-[140] bg-black/30 flex items-center justify-center p-4' : 'w-64 shrink-0 flex flex-col gap-3 overflow-hidden'}
           style={asPopup ? undefined : { maxHeight: calHeight ? `${calHeight}px` : undefined }}
-          onClick={asPopup ? () => setSelectedDay(null) : undefined}>
+          onClick={asPopup ? () => setPopupClosedFor(selectedDay) : undefined}>
         <div className={asPopup ? 'relative w-[26rem] max-w-[95vw] max-h-[80vh] flex flex-col gap-3' : 'contents'} onClick={asPopup ? (e) => e.stopPropagation() : undefined}>
           {asPopup && (
-            <button type="button" onClick={() => setSelectedDay(null)} title="닫기"
+            <button type="button" onClick={() => setPopupClosedFor(selectedDay)} title="닫기(날짜 선택은 유지 — 다른 날짜의 ⇄로 일정 교체 가능, Esc로 선택 해제)"
               className="absolute -top-3 -right-3 z-10 w-8 h-8 rounded-full bg-white text-gray-500 hover:text-gray-900 shadow-lg border border-gray-200 text-sm">✕</button>
           )}
           {/* Selected day events */}
