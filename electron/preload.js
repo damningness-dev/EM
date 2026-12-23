@@ -6,8 +6,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 업데이트: 상태 이벤트 수신
   onUpdateStatus: (callback) => {
-    ipcRenderer.on('update:status', (_event, status) => callback(status));
-    return () => ipcRenderer.removeAllListeners('update:status');
+    // 자기 리스너만 뗀다(예전 removeAllListeners는 다른 화면의 업데이트 알림 수신까지 끊었다)
+    const handler = (_event, status) => callback(status);
+    ipcRenderer.on('update:status', handler);
+    return () => ipcRenderer.removeListener('update:status', handler);
   },
 
   // 순서/그룹 관리 별도 창 (항상 위)

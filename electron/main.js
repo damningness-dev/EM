@@ -66,7 +66,9 @@ function createTray() {
   } catch { /* ignore */ }
 }
 
+let lastUpdateStatus = null; // 화면이 나중에 떠도 마지막 업데이트 상태를 알 수 있게(update:getStatus)
 function sendStatus(status) {
+  lastUpdateStatus = status;
   if (mainWin && !mainWin.isDestroyed()) {
     mainWin.webContents.send('update:status', status);
   }
@@ -1890,6 +1892,7 @@ function registerHandlers() {
   ipcMain.handle('update:check', () => checkForUpdate({ manual: true }));
   ipcMain.handle('update:download', downloadUpdate);
   ipcMain.handle('update:install', applyUpdateAndRestart);
+  ipcMain.handle('update:getStatus', () => lastUpdateStatus);
   // 업데이트 채널(이 PC에만 저장) — 바꾸면 바로 그 채널에서 업데이트를 확인한다
   ipcMain.handle('update:getChannel', () => ({ channel: getUpdateChannel(), version: app.getVersion() }));
   ipcMain.handle('update:setChannel', (_e, channel) => {

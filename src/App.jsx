@@ -282,8 +282,7 @@ export default function App() {
           ))}
         </nav>
 
-        <div className={navCollapsed ? 'lg:hidden' : ''}><UpdateNotifier /></div>
-        {navCollapsed && <div className="hidden lg:block"><UpdateNotifier compact onExpand={() => toggleNav(false)} /></div>}
+        <UpdateNotifier collapsed={navCollapsed} onExpand={() => toggleNav(false)} />
         <SyncChangeNotifier />
 
         {/* 접었을 때: 로그인 상태 아이콘만(누르면 펼침 / 로그인 전이면 로그인 창) */}
