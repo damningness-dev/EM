@@ -167,6 +167,7 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
   const [treeCollapsed, setTreeCollapsed] = useState(() => new Set()); // 접어 둔 폴더 id
   const [treeHideClosed, setTreeHideClosed] = useState(false); // 사용중지(마감) 구역 숨기기
   const [treeSelKey, setTreeSelKey] = useState(null); // 트리에서 고른 구역(구역명 묶음 key)
+  const [treeOpenRows, setTreeOpenRows] = useState(() => new Set()); // 펼친 구역(등급별 일정 보기)
   const [treeDragOver, setTreeDragOver] = useState(null); // 끌어 놓을 폴더 id
   const [editingGroupName, setEditingGroupName] = useState('');
   // 구역 추가 — 시작일 입력 모드
@@ -1051,10 +1052,15 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
     const folderOf = {};
     modalNamedGroups.forEach(f => (f.zoneIds || []).forEach(id => { if (folderOf[String(id)] == null) folderOf[String(id)] = String(f.id); }));
     const gradeRank = (g) => { const i = GRADES.indexOf(g); return i < 0 ? 99 : i; };
-    const lines = {}; // folderId → [{ group, zone, closed }]
-    const push = (group, zone, closed) => { const fid = folderOf[String(zone.id)] ?? '__none__'; (lines[fid] || (lines[fid] = [])).push({ group, zone, closed }); };
-    modalGroups.forEach(group => [...group.zones].sort((a, b) => gradeRank(a.grade) - gradeRank(b.grade)).forEach(z => push(group, z, false)));
-    if (!treeHideClosed) closedGroups.forEach(group => [...group.zones].sort((a, b) => gradeRank(a.grade) - gradeRank(b.grade)).forEach(z => push(group, z, true)));
+    // 같은 구역(구역명 묶음)은 한 줄 — ▶를 누르면 그 구역의 P1·P2·P3·유지관리 일정이 펼쳐진다(표 보기와 같은 방식)
+    const lines = {}; // folderId → [{ group, closed }]
+    const push = (group, closed) => {
+      const zs = [...group.zones].sort((a, b) => gradeRank(a.grade) - gradeRank(b.grade));
+      const inFolder = zs.map(z => folderOf[String(z.id)]).find(v => v != null);
+      (lines[inFolder ?? '__none__'] || (lines[inFolder ?? '__none__'] = [])).push({ group, closed, zs });
+    };
+    modalGroups.forEach(group => push(group, false));
+    if (!treeHideClosed) closedGroups.forEach(group => push(group, true));
     const folders = [...modalNamedGroups.map(f => ({ id: String(f.id), name: f.name })), { id: '__none__', name: '미분류' }]
       .filter(f => f.id !== '__none__' || (lines.__none__ || []).length);
     const toggle = (id) => setTreeCollapsed(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -1089,38 +1095,63 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
                 <span className={`font-semibold ${f.id === '__none__' ? 'text-gray-400' : 'text-gray-800'}`}>{f.name}</span>
                 <span className="text-[10px] text-gray-400">{list.filter(l => !l.closed).length}{list.some(l => l.closed) ? ` · 사용중지 ${list.filter(l => l.closed).length}` : ''}</span>
               </div>
-              {open && list.map(({ group, zone, closed }) => {
-                const st = zoneStats(zone);
-                const name = closed ? zone.name : (getZoneValue(zone, 'name') || group.name);
-                const start = closed ? zone.schedule_start : getZoneValue(zone, 'schedule_start');
+              {open && list.map(({ group, closed, zs }) => {
+                const rowKey = `${closed ? 'c' : 'o'}${group.key}`;
+                const expanded = treeOpenRows.has(rowKey);
+                const main = closed ? zs[zs.length - 1] : getActiveZone(group);
+                const st = zoneStats(main);
                 const selRow = !closed && treeSelKey === group.key;
                 const editing = !closed && editingGroupKey === group.key;
+                const startOf = (z) => (closed ? z.schedule_start : getZoneValue(z, 'schedule_start'));
+                const statusText = (z, s2) => (closed ? `마감 ${z.closed_at || ''}` : `${s2.status || ''} ${s2.total ? `${s2.done}/${s2.total}` : ''}`);
                 return (
-                  <div key={`${closed ? 'c' : 'o'}${zone.id}`}
-                    draggable={!closed && !editing}
-                    onDragStart={e => { e.dataTransfer.setData('treeGroupKey', group.key); e.dataTransfer.effectAllowed = 'move'; }}
-                    onClick={() => { if (closed) return; setTreeSelKey(group.key); setFolderFilter(null); setModalSelectedIdx(modalGroups.findIndex(g => g.key === group.key)); }}
-                    onContextMenu={e => { if (closed) return; e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, groupIdx: modalGroups.findIndex(g => g.key === group.key) }); }}
-                    className={`flex items-center border-b border-gray-50 ${closed ? 'text-gray-400' : selRow ? 'bg-blue-600 text-white' : 'text-gray-800 hover:bg-blue-50 cursor-pointer'}`} style={{ height: 24 }}>
-                    <div className="flex-1 min-w-0 flex items-center gap-1.5" style={{ paddingLeft: 44 }}>
-                      <span className={`shrink-0 w-3 border-t border-dotted ${selRow ? 'border-blue-200' : 'border-gray-400'}`} />
-                      <span className="shrink-0">📄</span>
-                      {editing ? (
-                        <input autoFocus value={editingGroupName} onChange={e => setEditingGroupName(e.target.value)} onClick={e => e.stopPropagation()}
-                          onKeyDown={e => { if (e.key === 'Enter') renameGroup(group.key, editingGroupName); if (e.key === 'Escape') setEditingGroupKey(null); }}
-                          onBlur={() => renameGroup(group.key, editingGroupName)}
-                          className="flex-1 min-w-0 text-xs border border-blue-400 rounded px-1 py-0.5 text-gray-800 bg-white focus:outline-none" />
-                      ) : (
-                        <span className="truncate" title={closed ? '마감(사용중지)된 구역 — 마감 기록 탭에서 되살릴 수 있습니다' : '더블클릭: 이름 수정 · 끌어서 다른 폴더로 · 우클릭: 그룹 배정'}
-                          onDoubleClick={e => { if (closed) return; e.stopPropagation(); setEditingGroupKey(group.key); setEditingGroupName(group.name); }}>{name}</span>
-                      )}
-                      {closed && <span className="shrink-0 text-[9px] px-1 rounded bg-gray-200 text-gray-500">사용중지</span>}
+                  <div key={rowKey}>
+                    <div draggable={!closed && !editing}
+                      onDragStart={e => { e.dataTransfer.setData('treeGroupKey', group.key); e.dataTransfer.effectAllowed = 'move'; }}
+                      onClick={() => { if (closed) return; setTreeSelKey(group.key); setFolderFilter(null); setModalSelectedIdx(modalGroups.findIndex(g => g.key === group.key)); }}
+                      onContextMenu={e => { if (closed) return; e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, groupIdx: modalGroups.findIndex(g => g.key === group.key) }); }}
+                      className={`flex items-center border-b border-gray-50 ${closed ? 'text-gray-400' : selRow ? 'bg-blue-600 text-white' : 'text-gray-800 hover:bg-blue-50 cursor-pointer'}`} style={{ height: 24 }}>
+                      <div className="flex-1 min-w-0 flex items-center gap-1.5" style={{ paddingLeft: 44 }}>
+                        <span className={`shrink-0 w-3 border-t border-dotted ${selRow ? 'border-blue-200' : 'border-gray-400'}`} />
+                        <button type="button" onClick={e => { e.stopPropagation(); setTreeOpenRows(prev => { const n = new Set(prev); if (n.has(rowKey)) n.delete(rowKey); else n.add(rowKey); return n; }); }}
+                          title={expanded ? '접기' : `등급별 일정 보기 (${zs.length}개)`}
+                          className={`shrink-0 text-[10px] w-3 transition-transform ${expanded ? 'rotate-90' : ''} ${selRow ? 'text-blue-200' : 'text-gray-400'}`}>▶</button>
+                        <span className="shrink-0">📄</span>
+                        {editing ? (
+                          <input autoFocus value={editingGroupName} onChange={e => setEditingGroupName(e.target.value)} onClick={e => e.stopPropagation()}
+                            onKeyDown={e => { if (e.key === 'Enter') renameGroup(group.key, editingGroupName); if (e.key === 'Escape') setEditingGroupKey(null); }}
+                            onBlur={() => renameGroup(group.key, editingGroupName)}
+                            className="flex-1 min-w-0 text-xs border border-blue-400 rounded px-1 py-0.5 text-gray-800 bg-white focus:outline-none" />
+                        ) : (
+                          <span className="truncate" title={closed ? '마감(사용중지)된 구역 — 마감 기록 탭에서 되살릴 수 있습니다' : '더블클릭: 이름 수정 · 끌어서 다른 폴더로 · 우클릭: 그룹 배정'}
+                            onDoubleClick={e => { if (closed) return; e.stopPropagation(); setEditingGroupKey(group.key); setEditingGroupName(group.name); }}>{group.name}</span>
+                        )}
+                        {closed && <span className="shrink-0 text-[9px] px-1 rounded bg-gray-200 text-gray-500">사용중지</span>}
+                        {zs.length > 1 && <span className={`shrink-0 text-[9px] ${selRow ? 'text-blue-200' : 'text-gray-400'}`}>{zs.map(z => z.grade).join('·')}</span>}
+                      </div>
+                      <div className={`w-[46%] shrink-0 px-3 h-full flex items-center gap-2 border-l truncate ${selRow ? 'border-blue-400' : 'border-gray-100'}`}>
+                        <span className={`shrink-0 text-[10px] font-semibold px-1 rounded ${selRow ? 'bg-blue-500 text-white' : closed ? 'bg-gray-100 text-gray-400' : 'bg-gray-100 text-gray-700'}`}>{main?.grade || '—'}</span>
+                        <span className="truncate tabular-nums">{startOf(main) || '시작일 없음'}{st.endDate ? ` ~ ${fmtDate(st.endDate)}` : ''}</span>
+                        <span className={`ml-auto shrink-0 tabular-nums ${selRow ? 'text-blue-100' : 'text-gray-400'}`}>{statusText(main, st)}</span>
+                      </div>
                     </div>
-                    <div className={`w-[46%] shrink-0 px-3 h-full flex items-center gap-2 border-l truncate ${selRow ? 'border-blue-400' : 'border-gray-100'}`}>
-                      <span className={`shrink-0 text-[10px] font-semibold px-1 rounded ${selRow ? 'bg-blue-500 text-white' : closed ? 'bg-gray-100 text-gray-400' : 'bg-gray-100 text-gray-700'}`}>{zone.grade || '—'}</span>
-                      <span className="truncate tabular-nums">{start || '시작일 없음'}{st.endDate ? ` ~ ${fmtDate(st.endDate)}` : ''}</span>
-                      <span className={`ml-auto shrink-0 tabular-nums ${selRow ? 'text-blue-100' : 'text-gray-400'}`}>{closed ? `마감 ${zone.closed_at || ''}` : `${st.status || ''} ${st.total ? `${st.done}/${st.total}` : ''}`}</span>
-                    </div>
+                    {expanded && zs.map(z => {
+                      const s2 = zoneStats(z);
+                      const cur = z.id === main?.id;
+                      return (
+                        <div key={z.id} className={`flex items-center border-b border-gray-50 ${closed ? 'text-gray-400' : 'text-gray-600'} ${cur ? 'bg-blue-50/60' : 'bg-gray-50/40'}`} style={{ height: 22 }}>
+                          <div className="flex-1 min-w-0 flex items-center gap-1.5" style={{ paddingLeft: 80 }}>
+                            <span className="shrink-0 w-3 border-t border-dotted border-gray-300" />
+                            <span className="truncate text-[11px]">{z.grade || '—'} 일정{cur ? ' (현재)' : ''}</span>
+                          </div>
+                          <div className="w-[46%] shrink-0 px-3 h-full flex items-center gap-2 border-l border-gray-100 truncate text-[11px]">
+                            <span className={`shrink-0 text-[10px] font-semibold px-1 rounded ${cur ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-500'}`}>{z.grade || '—'}</span>
+                            <span className="truncate tabular-nums">{startOf(z) || '시작일 없음'}{s2.endDate ? ` ~ ${fmtDate(s2.endDate)}` : ''}</span>
+                            <span className="ml-auto shrink-0 tabular-nums text-gray-400">{statusText(z, s2)}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 );
               })}
