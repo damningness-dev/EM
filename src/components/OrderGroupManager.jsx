@@ -1,6 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
-import { upsertZone, deleteZone, upsertGroup, deleteGroup, fetchScheduleConfig, saveScheduleConfig, scanDeletedZones, restoreDeletedZones } from '../lib/api';
-import { GRADE_PRIORITY, DEFAULT_SCHEDULE_SPECS, setScheduleConfig, getScheduleConfig, buildHolidayMap, computeCascadeSchedules, calcMeasurements, calcEndDate, computePhaseCount, totalCount, UNIT_DAYS, MAJOR_CATS, getMajorCat, isCombinedCat } from '../lib/schedule';
+import { upsertZone, deleteZone, upsertGroup, deleteGroup, fetchScheduleConfig, saveScheduleConfig, scanDeletedZones, restoreDeletedZones, fetchCompletions, fetchHolidays, fetchBlockedDates, fetchZoneScheduleHistory, syncAfterChange } from '../lib/api';
+import { GRADE_PRIORITY, DEFAULT_SCHEDULE_SPECS, setScheduleConfig, getScheduleConfig, buildHolidayMap, computeCascadeSchedules, calcMeasurements, calcEndDate, zoneScheduleKey, computePhaseCount, totalCount, UNIT_DAYS, MAJOR_CATS, getMajorCat, isCombinedCat } from '../lib/schedule';
 import { GRADE_COLORS, CLEAN_GRADES, CLEAN_GRADE_COLORS } from '../data/initialData';
 
 const CYCLE_UNITS = [
@@ -168,6 +168,62 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
   const [treeHideClosed, setTreeHideClosed] = useState(false); // 사용중지(마감) 구역 숨기기
   const [treeSelKey, setTreeSelKey] = useState(null); // 트리에서 고른 구역(구역명 묶음 key)
   const [treeOpenRows, setTreeOpenRows] = useState(() => new Set()); // 펼친 구역(등급별 일정 보기)
+  // 완료 일정 되돌리기 — 시작일 등을 바꿔 완료한 회차까지 날짜가 바뀌었을 때, 공유 기록에서 '완료한 그 시점'의 날짜를 찾아 그 날로 고정
+  const [doneFix, setDoneFix] = useState(null); // { loading } | { error } | { rows: [{ key, zone, num, cur, to, at }], pick: Set }
+  async function scanDoneRestore() {
+    setDoneFix({ loading: true });
+    try {
+      const [comps, hol, blocked] = await Promise.all([fetchCompletions(), fetchHolidays().catch(() => []), fetchBlockedDates().catch(() => [])]);
+      const y = new Date().getFullYear();
+      const avoid = { ...buildHolidayMap(hol || [], y - 3, y + 6) };
+      (blocked || []).forEach(d => { if (!avoid[d]) avoid[d] = '일정비우기'; });
+      const curById = new Map([...modalGroups, ...closedGroups].flatMap(g => g.zones).map(z => [String(z.id), z]));
+      const byZone = {};
+      (comps || []).forEach(c => { if (curById.has(String(c.zoneId))) (byZone[String(c.zoneId)] || (byZone[String(c.zoneId)] = [])).push(c); });
+      const ids = Object.keys(byZone);
+      if (!ids.length) { setDoneFix({ rows: [], pick: new Set() }); return; }
+      const since = ids.flatMap(id => byZone[id].map(c => c.completedAt || '')).filter(Boolean).sort()[0] || '';
+      const h = await fetchZoneScheduleHistory(ids, since);
+      if (!h?.ok) { setDoneFix({ error: h?.error || '예전 기록을 불러오지 못했습니다' }); return; }
+      const revs = h.revisions || []; // 최신 → 예전
+      const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const datesOf = new Map();
+      const calc = (z) => { if (!datesOf.has(z)) { const m = {}; try { calcMeasurements(z, avoid).forEach(x => { m[x.num] = ymd(x.date); }); } catch { /* ignore */ } datesOf.set(z, m); } return datesOf.get(z); };
+      const rows = [];
+      ids.forEach(id => {
+        const cur = curById.get(id);
+        const curDates = calc(cur);
+        const curKey = zoneScheduleKey(cur);
+        const fallback = revs.find(r => r.zones[id] && zoneScheduleKey(r.zones[id]) !== curKey); // 지금과 일정이 달랐던 가장 최근 모습
+        byZone[id].forEach(c => {
+          if (cur.done_pins?.[c.num]) return; // 이미 고정된 회차
+          const at = c.completedAt || '';
+          const rev = (at && revs.find(r => r.at && r.at <= at && r.zones[id])) || fallback;
+          if (!rev) return;
+          const to = calc(rev.zones[id])[c.num];
+          if (to && to !== curDates[c.num]) rows.push({ key: `${id}_${c.num}`, zone: cur, num: c.num, cur: curDates[c.num] || '', to, at: rev.at });
+        });
+      });
+      rows.sort((a, b) => a.zone.name.localeCompare(b.zone.name) || a.num - b.num);
+      setDoneFix({ rows, pick: new Set(rows.map(r => r.key)), revCount: revs.length });
+    } catch (e) { setDoneFix({ error: e.message || String(e) }); }
+  }
+  async function applyDoneRestore() {
+    const rows = (doneFix?.rows || []).filter(r => doneFix.pick.has(r.key));
+    const byZone = new Map();
+    rows.forEach(r => { const e = byZone.get(r.zone.id) || { zone: r.zone, pins: {} }; e.pins[r.num] = r.to; byZone.set(r.zone.id, e); });
+    setDoneFix(p => ({ ...p, saving: true }));
+    try {
+      const saved = [];
+      for (const { zone, pins } of byZone.values()) saved.push(await upsertZone({ ...zone, done_pins: { ...(zone.done_pins || {}), ...pins } }));
+      const upd = (g) => ({ ...g, zones: g.zones.map(z => { const sv = saved.find(x => x && String(x.id) === String(z.id)); return sv ? { ...z, done_pins: sv.done_pins } : z; }) });
+      setModalGroups(prev => prev.map(upd));
+      setClosedGroups(prev => prev.map(upd));
+      syncAfterChange().catch(() => {});
+      window.electronAPI?.notifyDataChanged?.();
+      setDoneFix({ done: rows.length });
+    } catch (e) { setDoneFix(p => ({ ...p, saving: false, error: e.message || String(e) })); }
+  }
   const [treeDragOver, setTreeDragOver] = useState(null); // 끌어 놓을 폴더 id
   const [editingGroupName, setEditingGroupName] = useState('');
   // 구역 추가 — 시작일 입력 모드
@@ -1254,6 +1310,9 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
               >
                 <span>+</span><span>구역 추가</span>
               </button>
+              <button type="button" onClick={scanDoneRestore}
+                title="시작일 등을 바꿔 이미 완료한 회차의 날짜까지 바뀐 경우 — 공유 기록에서 완료한 그 시점의 날짜를 찾아 그 날로 되돌리고 고정합니다"
+                className="ml-1 flex items-center gap-1 px-2 py-1 text-xs rounded border border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100 font-medium">↩ 완료 일정 되돌리기</button>
               <div className="w-px h-5 bg-gray-200 mx-1" />
               <div className="inline-flex rounded border border-gray-300 overflow-hidden text-xs font-medium">
                 {[['tree', '🌲 트리'], ['table', '☰ 표']].map(([k, l]) => (
@@ -2073,6 +2132,44 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
               <button onClick={doRevive} disabled={!revive.sel?.size || revive.busy} className="px-3 py-1.5 text-sm font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-40">
                 {revive.busy ? '되살리는 중…' : `선택한 ${revive.sel?.size || 0}개 되살리기`}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {doneFix && (
+        <div className="fixed inset-0 z-[700] flex items-center justify-center bg-black/40" style={{ pointerEvents: 'auto' }} onClick={() => !doneFix.loading && !doneFix.saving && setDoneFix(null)}>
+          <div className="bg-white rounded-2xl shadow-2xl w-[34rem] max-w-[95vw] max-h-[85vh] flex flex-col p-5" onClick={e => e.stopPropagation()}>
+            <h3 className="text-base font-bold text-gray-900 mb-1">↩ 완료 일정 되돌리기</h3>
+            <p className="text-xs text-gray-500 mb-3">완료한 회차가 완료할 때와 다른 날짜에 보이면, 공유 기록에서 <b>완료한 그 시점의 날짜</b>를 찾아 그 날로 되돌리고 고정합니다. 앞으로는 시작일을 바꿔도 완료한 회차는 움직이지 않습니다.</p>
+            {doneFix.loading ? <p className="py-8 text-center text-sm text-gray-500">공유 기록을 살펴보는 중… (기록이 많으면 1~2분 걸릴 수 있습니다)</p>
+              : doneFix.error ? <p className="py-6 text-center text-sm text-red-600">{doneFix.error}</p>
+              : doneFix.done != null ? <p className="py-6 text-center text-sm text-green-700 font-semibold">완료 일정 {doneFix.done}건을 원래 날짜로 되돌렸습니다.</p>
+              : !doneFix.rows.length ? <p className="py-6 text-center text-sm text-gray-500">되돌릴 완료 일정이 없습니다. (완료한 회차가 모두 완료할 때의 날짜에 있습니다)</p>
+              : (
+                <>
+                  <label className="flex items-center gap-1.5 text-xs text-gray-600 mb-1">
+                    <input type="checkbox" checked={doneFix.pick.size === doneFix.rows.length} onChange={e => setDoneFix(p => ({ ...p, pick: e.target.checked ? new Set(p.rows.map(r => r.key)) : new Set() }))} />
+                    전체 {doneFix.rows.length}건
+                  </label>
+                  <div className="flex-1 overflow-y-auto border border-gray-100 rounded-lg divide-y divide-gray-50 mb-3">
+                    {doneFix.rows.map(r => (
+                      <label key={r.key} className="flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-gray-50">
+                        <input type="checkbox" checked={doneFix.pick.has(r.key)} onChange={e => setDoneFix(p => { const n = new Set(p.pick); if (e.target.checked) n.add(r.key); else n.delete(r.key); return { ...p, pick: n }; })} />
+                        <span className="flex-1 min-w-0 truncate"><b>{r.zone.name}</b> [{r.zone.grade}] {r.num}회차</span>
+                        <span className="tabular-nums text-gray-400 line-through">{r.cur || '—'}</span>
+                        <span className="text-gray-400">→</span>
+                        <span className="tabular-nums font-semibold text-blue-700">{r.to}</span>
+                      </label>
+                    ))}
+                  </div>
+                </>
+              )}
+            <div className="flex gap-2 justify-end">
+              <button type="button" disabled={doneFix.loading || doneFix.saving} onClick={() => setDoneFix(null)} className="px-3 py-1.5 text-sm text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200 disabled:opacity-40">{doneFix.done != null ? '닫기' : '취소'}</button>
+              {doneFix.rows?.length > 0 && doneFix.done == null && (
+                <button type="button" disabled={doneFix.saving || !doneFix.pick.size} onClick={applyDoneRestore} className="px-3 py-1.5 text-sm font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-40">{doneFix.saving ? '되돌리는 중…' : `${doneFix.pick.size}건 되돌리기`}</button>
+              )}
             </div>
           </div>
         </div>

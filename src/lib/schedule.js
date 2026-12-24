@@ -222,6 +222,11 @@ export function zoneAutoSig(zone) {
     JSON.stringify(zone.monthly_weekday_rule || null), JSON.stringify(zone.monthly_day_rule || null), JSON.stringify(zone.custom_spec || null)].join('|');
 }
 
+// 날짜 계산에 쓰이는 값이 바뀌었는지 비교하는 기준(완료 회차 고정 판단용)
+export function zoneScheduleKey(zone) {
+  return [zoneAutoSig(zone), JSON.stringify(zone.schedule_overrides || {}), zone.closed_at || ''].join('#');
+}
+
 export function calcMeasurements(zone, holidayMap = {}, usedDates = null, balance = null) {
   const loadMap = balance?.load || null;
   const gLoad = balance?.groupId != null ? (balance.groupLoad[balance.groupId] || (balance.groupLoad[balance.groupId] = {})) : null;
@@ -230,6 +235,8 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null, balanc
   if (!spec) return [];
 
   const overrides = zone.schedule_overrides || {};
+  // 완료한 회차의 고정 날짜(zone.done_pins = { 회차: 'yyyy-MM-dd' }) — 시작일·규칙을 바꿔도 이미 측정한 날은 그대로 둔다
+  const donePins = zone.done_pins || {};
   // 고정해 둔 휴일 이동 날짜 — 다른 일정을 손으로 옮겨도 이 날짜는 그대로 둔다(최적화·새 일정 때만 다시 고름)
   const autoDates = zone.auto_shift && zone.auto_shift.sig === zoneAutoSig(zone) ? (zone.auto_shift.dates || {}) : {};
   const weekdayRule = zone.monthly_weekday_rule || null;
@@ -303,7 +310,11 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null, balanc
       let scheduledDate;
       let shifted = false; // 원래 날짜가 휴일·주말이라 다른 날로 옮겼는지
       let auto = null; // 'frozen' 고정해 둔 날짜 사용 / 'new' 이번에 새로 고른 날짜(고정 대상)
-      if (hasValidOverride) {
+      const pinDate = donePins[key] ? new Date(donePins[key] + 'T00:00:00') : null;
+      const pinned = !!pinDate && !isNaN(pinDate);
+      if (pinned) {
+        scheduledDate = pinDate;
+      } else if (hasValidOverride) {
         scheduledDate = rawOverride;
       } else {
         const bounds = getDragBounds({ type: ptype, baseDate: effectiveBaseDate, spanMonths }, holidayMap);
@@ -327,12 +338,12 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null, balanc
       // 겹쳐 보였다(P1 일정 겹침). 아래 보정은 저장된 override 값을 바꾸지 않고
       // 표시되는 날짜만 미루므로, 앞 회차를 되돌리면 원래 자리로 돌아온다.
       // 순서 유지: 앞 회차보다 늦어야 한다 (앞 회차가 뒤로 밀리면 함께 밀림)
-      if (prevScheduled && scheduledDate <= prevScheduled) {
+      if (!pinned && prevScheduled && scheduledDate <= prevScheduled) {
         scheduledDate = addDays(prevScheduled, 1);
         while (!isWorkingDay(scheduledDate, holidayMap, allowWeekend, allowHoliday)) scheduledDate = addDays(scheduledDate, 1);
       }
       // 같은 구역의 앞선 일정이 이미 이 날을 차지했다면 다음 배치 가능일로 밀어낸다.
-      while (used.has(format(scheduledDate, 'yyyy-MM-dd'))) {
+      while (!pinned && used.has(format(scheduledDate, 'yyyy-MM-dd'))) {
         scheduledDate = addDays(scheduledDate, 1);
         while (!isWorkingDay(scheduledDate, holidayMap, allowWeekend, allowHoliday)) scheduledDate = addDays(scheduledDate, 1);
       }
@@ -354,6 +365,7 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null, balanc
         isLast: num === total,
         shifted,
         auto,
+        pinned,
       });
       num++;
 

@@ -922,8 +922,18 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
     return () => window.removeEventListener('keydown', onKey);
   }, [zoneMenu]);
   const DOW_KR_FULL = ['일', '월', '화', '수', '목', '금', '토'];
+  // 완료한 회차를 지금 보이는 날짜로 고정(done_pins) — 시작일·요일 규칙을 바꿔도 이미 측정한 일정은 움직이지 않게
+  function withDonePinsDraft(zone) {
+    const pins = { ...(zone.done_pins || {}) };
+    let added = false;
+    Object.entries(scheduleByDate).forEach(([ds, arr]) => arr.forEach(ev => {
+      if (String(ev.zone.id) !== String(zone.id) || !completions.has(`${zone.id}_${ev.measurement.num}`) || pins[ev.measurement.num]) return;
+      pins[ev.measurement.num] = ds; added = true;
+    }));
+    return added ? { ...zone, done_pins: pins } : zone;
+  }
   function editZoneDraft(zoneId, fn, msg) {
-    setZones(prev => prev.map(z => (z.id === zoneId ? fn(z) : z)));
+    setZones(prev => prev.map(z => (z.id === zoneId ? fn(withDonePinsDraft(z)) : z)));
     logChange(msg);
     showSuccess(`${msg} — "일정 저장하기"를 눌러야 반영됩니다.`);
     setZoneMenu(null);
@@ -1597,7 +1607,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
     // 회피되는 등급도 요청한 날짜(주말 포함)에 그대로 고정되도록 한다.
     // (override가 없으면 자동 배치 로직이 평일로 다시 보정해버려 주말 지정이 무시됨)
     if (dragData.isFirst) {
-      const updated = { ...zone, schedule_start: dateStr, schedule_overrides: { [String(dragData.num)]: dateStr } };
+      const updated = { ...withDonePinsDraft(zone), schedule_start: dateStr, schedule_overrides: { [String(dragData.num)]: dateStr } };
       logMoveChange(`start:${zone.id}`, `시작일 변경: ${zone.name}[${zone.grade}]`, zone.schedule_start || '?', dateStr, ' (이후 일정 재배치)');
 
       // 같은 구역(이름+분류)의 뒤 단계(P2/P3/유지관리)도 새 시작일 기준으로 연쇄 재계산해
@@ -1893,7 +1903,11 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
     try {
       const snapZonesById = new Map(snap.zones.map(z => [z.id, z]));
       const changedZones = zones.filter(z => snapZonesById.get(z.id) !== z);
-      await Promise.all(changedZones.map(z => upsertZone(z)));
+      const savedZones = await Promise.all(changedZones.map(z => upsertZone(z)));
+      // 저장하면서 완료한 회차가 고정(done_pins)됐으면 화면에도 바로 반영 — 시작일을 바꿔도 완료한 일정이 제자리에 보이게
+      const pinById = new Map(savedZones.filter(x => x && x.done_pins).map(x => [String(x.id), x.done_pins]));
+      const zonesAfterSave = pinById.size ? zones.map(z => (pinById.has(String(z.id)) ? { ...z, done_pins: pinById.get(String(z.id)) } : z)) : zones;
+      if (pinById.size) setZones(zonesAfterSave);
 
       const addedBlocked = [...blockedDates].filter(d => !snap.blockedDates.has(d));
       const removedBlocked = [...snap.blockedDates].filter(d => !blockedDates.has(d));
@@ -1923,7 +1937,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
       setTempSchedules(finalTemp);
       pendingTempDeletesRef.current = [];
 
-      savedSnapshotRef.current = { zones, blockedDates: new Set(blockedDates), tempSchedules: finalTemp };
+      savedSnapshotRef.current = { zones: zonesAfterSave, blockedDates: new Set(blockedDates), tempSchedules: finalTemp };
       window.electronAPI?.notifyDataChanged?.();
       const msgs = changeLog.map(c => c.msg);
       setChangeSummary(msgs);

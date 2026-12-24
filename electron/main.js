@@ -3280,6 +3280,9 @@ function registerHandlers() {
           zone = { ...zone, closed_at: prev.closed_at, closed_note: prev.closed_note, closed_on: prev.closed_on };
         }
         if (zone.closed_at === null) { zone = { ...zone }; delete zone.closed_at; delete zone.closed_note; delete zone.closed_on; }
+        // 완료 회차 고정 날짜(done_pins)는 쌓기만 한다 — 고정 전에 불러 둔 화면이 저장해도 사라지지 않게. null을 보내면 지운다.
+        if (prev?.done_pins && zone.done_pins !== null) zone = { ...zone, done_pins: { ...prev.done_pins, ...(zone.done_pins || {}) } };
+        if (zone.done_pins === null) { zone = { ...zone }; delete zone.done_pins; }
         data.zones[idx] = zone;
       } else data.zones.push(zone);
     } else {
@@ -3350,6 +3353,36 @@ function registerHandlers() {
         id: f.zone.id, name: f.zone.name, category: f.zone.category, grade: f.zone.grade, schedule_start: f.zone.schedule_start || '',
         closed_at: f.zone.closed_at || '', closed_note: f.zone.closed_note || '', at: f.at, mdCount: Object.keys(f.md).length, hasCompletions: done.has(String(f.zone.id)),
       })) };
+    } catch (e) {
+      return { ok: false, error: `예전 기록을 불러오지 못했습니다: ${e.message}` };
+    }
+  });
+  // 구역들의 지난 모습(공유 Gist 수정 기록, 최신 → 예전) — 시작일을 바꿔 완료한 일정까지 움직였을 때
+  // 완료한 그 시점의 일정으로 되돌리는 데 쓴다. since(ISO)보다 예전 기록까지 하나 받으면 멈춘다(최대 maxRevisions).
+  ipcMain.handle('zones:scheduleHistory', async (_e, { ids = [], since = '', maxRevisions = 100 } = {}) => {
+    const cfg = loadSyncConfig();
+    if (!cfg.gistId) return { ok: false, error: '공유(Gist) 설정이 없어 예전 기록을 찾을 수 없습니다' };
+    const token = effectiveToken(cfg);
+    const want = new Set(ids.map(String));
+    try {
+      const commits = [];
+      for (let page = 1; commits.length < maxRevisions && page <= 3; page++) {
+        const list = await ghRequest('GET', `https://api.github.com/gists/${cfg.gistId}/commits?per_page=100&page=${page}`, { token: token || undefined });
+        const arr = Array.isArray(list.json) ? list.json : [];
+        commits.push(...arr);
+        if (arr.length < 100) break;
+      }
+      const out = [];
+      for (const c of commits.slice(0, maxRevisions)) {
+        const d = await gistRevisionData(cfg.gistId, token, c.version);
+        if (d && Array.isArray(d.zones)) {
+          const zones = {};
+          d.zones.forEach(z => { if (want.has(String(z?.id))) zones[String(z.id)] = z; });
+          out.push({ at: c.committed_at || '', zones });
+        }
+        if (since && c.committed_at && c.committed_at < since) break; // 가장 예전 완료 시점보다 앞선 기록까지 받았으면 충분
+      }
+      return { ok: true, revisions: out };
     } catch (e) {
       return { ok: false, error: `예전 기록을 불러오지 못했습니다: ${e.message}` };
     }
@@ -3566,6 +3599,9 @@ function registerHandlers() {
     const key = `${zoneId}_${num}`;
     const data = loadData();
     data.completions = data.completions.filter(c => `${c.zoneId}_${c.num}` !== key);
+    // 완료를 취소하면 그 회차의 고정 날짜도 풀어 다시 측정주기대로 잡히게 한다
+    const z = (data.zones || []).find(x => String(x.id) === String(zoneId));
+    if (z?.done_pins && z.done_pins[num] != null) { const p = { ...z.done_pins }; delete p[num]; z.done_pins = p; }
     saveData(data);
   });
 

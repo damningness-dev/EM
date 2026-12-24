@@ -1,3 +1,4 @@
+import { calcMeasurements, buildHolidayMap, zoneScheduleKey } from './schedule';
 const api = window.electronAPI;
 
 // ─── 교정 ─────────────────────────────────────────────────────────────────────
@@ -96,8 +97,43 @@ export async function restoreDeletedZones(ids) {
 export async function setZonesAutoShift(entries) {
   return api.invoke('zones:setAutoShift', entries);
 }
+// 구역 저장 전에, 날짜 계산에 쓰이는 값(시작일·시작 회차·등급·요일 규칙·수동 이동 등)이 바뀌면
+// 이미 완료한 회차의 날짜를 지금(저장 전) 날짜로 고정한다(done_pins) — 시작일을 바꿔도 완료한 일정은 움직이지 않게.
+const toYmd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+let pinCtx = null, pinCtxAt = 0;
+async function loadPinContext() {
+  // 일정 저장하기처럼 여러 구역을 한꺼번에 저장할 때는 같은 기준(저장 전 상태)을 함께 쓴다
+  if (pinCtx && Date.now() - pinCtxAt < 1500) return pinCtx;
+  pinCtxAt = Date.now();
+  pinCtx = Promise.all([
+    api.invoke('zones:getAll'), api.invoke('completions:getAll'),
+    api.invoke('holidays:getAll').catch(() => []), api.invoke('blockedDates:getAll').catch(() => []),
+  ]).then(([zones, comps, hol, blocked]) => {
+    const y = new Date().getFullYear();
+    const avoid = { ...buildHolidayMap(hol || [], y - 3, y + 6) };
+    (blocked || []).forEach(d => { if (!avoid[d]) avoid[d] = '일정비우기'; });
+    return { zones: zones || [], done: new Set((comps || []).map(c => `${c.zoneId}_${c.num}`)), avoid };
+  });
+  return pinCtx;
+}
+async function withDonePins(zone) {
+  if (!zone?.id) return zone;
+  const ctx = await loadPinContext();
+  const prev = ctx.zones.find(z => String(z.id) === String(zone.id));
+  if (!prev?.schedule_start || zoneScheduleKey(prev) === zoneScheduleKey(zone)) return zone;
+  const pins = {};
+  calcMeasurements(prev, ctx.avoid).forEach(m => { if (ctx.done.has(`${zone.id}_${m.num}`)) pins[m.num] = toYmd(m.date); });
+  if (!Object.keys(pins).length && !prev.done_pins) return zone;
+  return { ...zone, done_pins: { ...(prev.done_pins || {}), ...pins, ...(zone.done_pins || {}) } };
+}
 export async function upsertZone(zone) {
-  return api.invoke('zones:upsert', zone);
+  let z = zone;
+  try { z = await withDonePins(zone); } catch { /* 고정 계산에 실패해도 저장은 한다 */ }
+  return api.invoke('zones:upsert', z);
+}
+// 예전 공유 기록(Gist 수정 기록)에서 구역들의 지난 모습 — 완료 일정 되돌리기용
+export async function fetchZoneScheduleHistory(ids, sinceIso) {
+  return api.invoke('zones:scheduleHistory', { ids, since: sinceIso });
 }
 
 export async function deleteZone(id) {
