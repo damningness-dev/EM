@@ -118,6 +118,8 @@ async function loadPinContext() {
 }
 async function withDonePins(zone) {
   if (!zone?.id) return zone;
+  // 예전 일정으로 되돌릴 때는 고정하지 않는다(_restoreSchedule) — 그 일정 그대로 다시 계산되게
+  if (zone._restoreSchedule) { const { _restoreSchedule, ...rest } = zone; return rest; } // eslint-disable-line no-unused-vars
   const ctx = await loadPinContext();
   const prev = ctx.zones.find(z => String(z.id) === String(zone.id));
   if (!prev?.schedule_start || zoneScheduleKey(prev) === zoneScheduleKey(zone)) return zone;

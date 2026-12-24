@@ -208,6 +208,63 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
       setDoneFix({ rows, pick: new Set(rows.map(r => r.key)), revCount: revs.length });
     } catch (e) { setDoneFix({ error: e.message || String(e) }); }
   }
+  // 일정 변경 기록 — 공유 기록에서 구역마다 예전 일정(시작일·시작 회차·등급·규칙·수동 이동)을 찾아 보여 주고, 고른 것으로 되돌린다
+  const [schedHist, setSchedHist] = useState(null); // { loading } | { error } | { rows: [{ zone, versions: [{ key, z, at, dates }] }], pick: { zoneId: versionKey } }
+  const SCHED_FIELDS = ['schedule_start', 'start_num', 'grade', 'schedule_overrides', 'monthly_weekday_rule', 'monthly_day_rule', 'custom_spec', 'auto_shift'];
+  async function scanSchedHistory() {
+    setSchedHist({ loading: true });
+    try {
+      const [hol, blocked] = await Promise.all([fetchHolidays().catch(() => []), fetchBlockedDates().catch(() => [])]);
+      const y = new Date().getFullYear();
+      const avoid = { ...buildHolidayMap(hol || [], y - 3, y + 6) };
+      (blocked || []).forEach(d => { if (!avoid[d]) avoid[d] = '일정비우기'; });
+      const cur = [...modalGroups, ...closedGroups].flatMap(g => g.zones);
+      const h = await fetchZoneScheduleHistory(cur.map(z => z.id), '');
+      if (!h?.ok) { setSchedHist({ error: h?.error || '예전 기록을 불러오지 못했습니다' }); return; }
+      const revs = h.revisions || [];
+      const ymd = (d) => `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
+      const rows = [];
+      cur.forEach(z => {
+        const curKey = zoneScheduleKey({ ...z, ...(localEdits[z.id] || {}) });
+        const seen = new Map();
+        revs.forEach(r => { // 최신 → 예전: 처음 만난 시각 = 그 일정이 마지막으로 쓰인 때
+          const old = r.zones[String(z.id)];
+          if (!old) return;
+          const k = zoneScheduleKey(old);
+          if (k === curKey || seen.has(k)) { if (seen.has(k)) seen.get(k).from = r.at; return; }
+          let dates = '';
+          try { dates = calcMeasurements({ ...old, done_pins: undefined }, avoid).slice(0, 12).map(m => `${m.num}회 ${m.date.getFullYear() % 100}.${ymd(m.date)}`).join(' · '); } catch { /* ignore */ }
+          seen.set(k, { key: k, z: old, at: r.at, from: r.at, dates });
+        });
+        if (seen.size) rows.push({ zone: z, versions: [...seen.values()] });
+      });
+      rows.sort((a, b) => a.zone.name.localeCompare(b.zone.name) || String(a.zone.grade).localeCompare(String(b.zone.grade)));
+      setSchedHist({ rows, pick: {}, revCount: revs.length, oldest: revs[revs.length - 1]?.at || '' });
+    } catch (e) { setSchedHist({ error: e.message || String(e) }); }
+  }
+  async function applySchedHistory() {
+    const picks = Object.entries(schedHist?.pick || {}).filter(([, k]) => k);
+    setSchedHist(p => ({ ...p, saving: true }));
+    try {
+      const saved = [];
+      for (const [zid, k] of picks) {
+        const row = schedHist.rows.find(r => String(r.zone.id) === zid);
+        const v = row?.versions.find(x => x.key === k);
+        if (!row || !v) continue;
+        const next = { ...row.zone, ...(localEdits[row.zone.id] || {}), _restoreSchedule: true, done_pins: null };
+        SCHED_FIELDS.forEach(f => { if (v.z[f] === undefined) delete next[f]; else next[f] = v.z[f]; });
+        const r = await upsertZone(next);
+        if (r) saved.push(r);
+      }
+      const upd = (g) => ({ ...g, zones: g.zones.map(z => saved.find(x => String(x.id) === String(z.id)) || z) });
+      setModalGroups(prev => prev.map(upd));
+      setClosedGroups(prev => prev.map(upd));
+      setLocalEdits(prev => { const n = { ...prev }; saved.forEach(x => { if (n[x.id]) { const e = { ...n[x.id] }; SCHED_FIELDS.forEach(f => delete e[f]); n[x.id] = e; } }); return n; });
+      syncAfterChange().catch(() => {});
+      window.electronAPI?.notifyDataChanged?.();
+      setSchedHist({ done: saved.length });
+    } catch (e) { setSchedHist(p => ({ ...p, saving: false, error: e.message || String(e) })); }
+  }
   async function applyDoneRestore() {
     const rows = (doneFix?.rows || []).filter(r => doneFix.pick.has(r.key));
     const byZone = new Map();
@@ -1313,6 +1370,9 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
               <button type="button" onClick={scanDoneRestore}
                 title="시작일 등을 바꿔 이미 완료한 회차의 날짜까지 바뀐 경우 — 공유 기록에서 완료한 그 시점의 날짜를 찾아 그 날로 되돌리고 고정합니다"
                 className="ml-1 flex items-center gap-1 px-2 py-1 text-xs rounded border border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100 font-medium">↩ 완료 일정 되돌리기</button>
+              <button type="button" onClick={scanSchedHistory}
+                title="공유 기록에서 구역마다 바뀌기 전 일정(시작일·시작 회차 등)을 찾아 보여 주고, 고른 일정으로 되돌립니다"
+                className="ml-1 flex items-center gap-1 px-2 py-1 text-xs rounded border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 font-medium">🕘 일정 변경 기록</button>
               <div className="w-px h-5 bg-gray-200 mx-1" />
               <div className="inline-flex rounded border border-gray-300 overflow-hidden text-xs font-medium">
                 {[['tree', '🌲 트리'], ['table', '☰ 표']].map(([k, l]) => (
@@ -2132,6 +2192,56 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
               <button onClick={doRevive} disabled={!revive.sel?.size || revive.busy} className="px-3 py-1.5 text-sm font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-40">
                 {revive.busy ? '되살리는 중…' : `선택한 ${revive.sel?.size || 0}개 되살리기`}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {schedHist && (
+        <div className="fixed inset-0 z-[700] flex items-center justify-center bg-black/40" style={{ pointerEvents: 'auto' }} onClick={() => !schedHist.loading && !schedHist.saving && setSchedHist(null)}>
+          <div className="bg-white rounded-2xl shadow-2xl w-[52rem] max-w-[96vw] max-h-[88vh] flex flex-col p-5" onClick={e => e.stopPropagation()}>
+            <h3 className="text-base font-bold text-gray-900 mb-1">🕘 일정 변경 기록</h3>
+            <p className="text-xs text-gray-500 mb-3">공유 기록에서 구역마다 <b>지금과 다른 예전 일정</b>(시작일·시작 회차·등급·요일 규칙·옮긴 회차)을 찾았습니다. 되돌릴 일정을 고르고 [되돌리기]를 누르면 그 일정으로 다시 계산됩니다. 이름·포인트·마감은 그대로입니다.</p>
+            {schedHist.loading ? <p className="py-10 text-center text-sm text-gray-500">공유 기록을 살펴보는 중… (최근 100개 기록, 1~2분 걸릴 수 있습니다)</p>
+              : schedHist.error ? <p className="py-6 text-center text-sm text-red-600">{schedHist.error}</p>
+              : schedHist.done != null ? <p className="py-6 text-center text-sm text-green-700 font-semibold">{schedHist.done}개 구역을 예전 일정으로 되돌렸습니다. 달력에서 확인해 주세요.</p>
+              : !schedHist.rows.length ? <p className="py-6 text-center text-sm text-gray-500">최근 기록({schedHist.revCount}개{schedHist.oldest ? `, ${schedHist.oldest.slice(0, 10)}부터` : ''})에는 일정이 바뀐 구역이 없습니다.</p>
+              : (
+                <div className="flex-1 overflow-y-auto border border-gray-100 rounded-lg divide-y divide-gray-100 mb-3">
+                  {schedHist.rows.map(({ zone, versions }) => {
+                    const zid = String(zone.id);
+                    const pick = schedHist.pick[zid] || '';
+                    const cz = { ...zone, ...(localEdits[zone.id] || {}) };
+                    return (
+                      <div key={zid} className="px-3 py-2 text-xs">
+                        <div className="flex items-center gap-2 mb-1">
+                          <b className="text-gray-800">{zone.name}</b><span className="text-gray-400">[{zone.grade}] {zone.category}</span>
+                          <span className="ml-auto text-gray-500">지금: 시작 <b className="tabular-nums">{cz.schedule_start || '—'}</b>{(cz.start_num || 1) > 1 ? ` (${cz.start_num}회차부터)` : ''}</span>
+                        </div>
+                        <label className="flex items-start gap-2 py-0.5 text-gray-500"><input type="radio" name={`sh${zid}`} checked={!pick} onChange={() => setSchedHist(p => ({ ...p, pick: { ...p.pick, [zid]: '' } }))} className="mt-0.5" />지금 일정 그대로</label>
+                        {versions.map(v => (
+                          <label key={v.key} className={`flex items-start gap-2 py-1 px-1 rounded ${pick === v.key ? 'bg-blue-50' : 'hover:bg-gray-50'}`}>
+                            <input type="radio" name={`sh${zid}`} checked={pick === v.key} onChange={() => setSchedHist(p => ({ ...p, pick: { ...p.pick, [zid]: v.key } }))} className="mt-0.5" />
+                            <span className="flex-1 min-w-0">
+                              <span className="font-semibold text-gray-800">시작 {v.z.schedule_start || '—'}{(v.z.start_num || 1) > 1 ? ` (${v.z.start_num}회차부터)` : ''}</span>
+                              {v.z.grade !== zone.grade && <span className="ml-1 text-amber-600">등급 {v.z.grade}</span>}
+                              {Object.keys(v.z.schedule_overrides || {}).length > 0 && <span className="ml-1 text-gray-400">옮긴 회차 {Object.keys(v.z.schedule_overrides).length}건</span>}
+                              <span className="ml-2 text-[10px] text-gray-400">{v.from && v.from !== v.at ? `${v.from.slice(0, 10)} ~ ` : '~ '}{v.at.slice(0, 16).replace('T', ' ')} 기록</span>
+                              <span className="block text-[10px] text-gray-500 truncate" title={v.dates}>{v.dates}</span>
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            <div className="flex gap-2 justify-end">
+              <button type="button" disabled={schedHist.loading || schedHist.saving} onClick={() => setSchedHist(null)} className="px-3 py-1.5 text-sm text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200 disabled:opacity-40">{schedHist.done != null ? '닫기' : '취소'}</button>
+              {schedHist.rows?.length > 0 && schedHist.done == null && (() => {
+                const n = Object.values(schedHist.pick || {}).filter(Boolean).length;
+                return <button type="button" disabled={schedHist.saving || !n} onClick={applySchedHistory} className="px-3 py-1.5 text-sm font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-40">{schedHist.saving ? '되돌리는 중…' : `${n}개 구역 되돌리기`}</button>;
+              })()}
             </div>
           </div>
         </div>
