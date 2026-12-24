@@ -161,6 +161,13 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
   const [editingFolderName, setEditingFolderName] = useState('');
   // 구역명(그룹) 이름 편집
   const [editingGroupKey, setEditingGroupKey] = useState(null);
+  // 순서/그룹 탭 보기 방식 — 'tree'(환경모니터링 › 폴더 › 구역 나무 구조) | 'table'(표). 이 PC에 기억
+  const [ogmView, setOgmView] = useState(() => { try { return localStorage.getItem('em-ogm-view') || 'tree'; } catch { return 'tree'; } });
+  function changeOgmView(v) { setOgmView(v); try { localStorage.setItem('em-ogm-view', v); } catch { /* 이번 화면에만 */ } }
+  const [treeCollapsed, setTreeCollapsed] = useState(() => new Set()); // 접어 둔 폴더 id
+  const [treeHideClosed, setTreeHideClosed] = useState(false); // 사용중지(마감) 구역 숨기기
+  const [treeSelKey, setTreeSelKey] = useState(null); // 트리에서 고른 구역(구역명 묶음 key)
+  const [treeDragOver, setTreeDragOver] = useState(null); // 끌어 놓을 폴더 id
   const [editingGroupName, setEditingGroupName] = useState('');
   // 구역 추가 — 시작일 입력 모드
   const [addZoneStartMode, setAddZoneStartMode] = useState('direct'); // 'direct' | 'reverse'
@@ -1038,6 +1045,92 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
     return { status, done, total, endDate, dday };
   }
 
+  // ─── 트리 보기 ── 환경모니터링(용수모니터링) › 폴더(일정그룹) › 구역(등급별 한 줄). 마감한 구역은 같은 폴더에 '사용중지'로 회색 표시.
+  //  폴더 머리를 누르면 접기/펼치기, 구역 줄을 폴더로 끌어 놓으면 그 폴더로 옮김, 구역명 더블클릭으로 이름 수정, 우클릭은 표와 같은 메뉴.
+  function renderTree() {
+    const folderOf = {};
+    modalNamedGroups.forEach(f => (f.zoneIds || []).forEach(id => { if (folderOf[String(id)] == null) folderOf[String(id)] = String(f.id); }));
+    const gradeRank = (g) => { const i = GRADES.indexOf(g); return i < 0 ? 99 : i; };
+    const lines = {}; // folderId → [{ group, zone, closed }]
+    const push = (group, zone, closed) => { const fid = folderOf[String(zone.id)] ?? '__none__'; (lines[fid] || (lines[fid] = [])).push({ group, zone, closed }); };
+    modalGroups.forEach(group => [...group.zones].sort((a, b) => gradeRank(a.grade) - gradeRank(b.grade)).forEach(z => push(group, z, false)));
+    if (!treeHideClosed) closedGroups.forEach(group => [...group.zones].sort((a, b) => gradeRank(a.grade) - gradeRank(b.grade)).forEach(z => push(group, z, true)));
+    const folders = [...modalNamedGroups.map(f => ({ id: String(f.id), name: f.name })), { id: '__none__', name: '미분류' }]
+      .filter(f => f.id !== '__none__' || (lines.__none__ || []).length);
+    const toggle = (id) => setTreeCollapsed(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+    const onDropFolder = (e, fid) => {
+      e.preventDefault(); setTreeDragOver(null);
+      const key = e.dataTransfer.getData('treeGroupKey');
+      const realIdx = modalGroups.findIndex(g => g.key === key);
+      if (realIdx >= 0) modalAssignGroup(realIdx, fid === '__none__' ? '' : fid);
+    };
+    const rootName = scope === 'water' ? '용수모니터링' : '환경모니터링';
+    const allOpen = folders.every(f => !treeCollapsed.has(f.id));
+    return (
+      <div className="flex-1 overflow-auto bg-white text-xs select-none">
+        <div className="sticky top-0 z-10 flex items-center bg-gray-100 border-b border-gray-300 font-semibold text-gray-600" style={{ height: 28 }}>
+          <div className="flex-1 min-w-0 px-3 flex items-center gap-2">구역
+            <button type="button" onClick={() => setTreeCollapsed(allOpen ? new Set(folders.map(f => f.id)) : new Set())} className="text-[10px] font-normal text-blue-600 hover:underline">{allOpen ? '모두 접기' : '모두 펼치기'}</button>
+          </div>
+          <div className="w-[46%] shrink-0 px-3 border-l border-gray-300">등급 · 기간 · 진행</div>
+        </div>
+        <div className="flex items-center gap-1.5 px-2 border-b border-gray-100" style={{ height: 24 }}>
+          <span className="text-gray-400">⊟</span><span>📂</span><span className="font-semibold text-gray-800">{rootName}</span>
+        </div>
+        {folders.map(f => {
+          const open = !treeCollapsed.has(f.id);
+          const list = lines[f.id] || [];
+          return (
+            <div key={f.id}>
+              <div onClick={() => toggle(f.id)} onDragOver={e => { e.preventDefault(); setTreeDragOver(f.id); }} onDragLeave={() => setTreeDragOver(null)} onDrop={e => onDropFolder(e, f.id)}
+                className={`flex items-center gap-1.5 border-b border-gray-100 cursor-pointer ${treeDragOver === f.id ? 'bg-blue-100 ring-1 ring-inset ring-blue-400' : 'hover:bg-gray-50'}`} style={{ height: 24, paddingLeft: 22 }}
+                title="눌러서 접기/펼치기 · 구역을 끌어 놓으면 이 폴더로 옮깁니다">
+                <span className="text-gray-400 w-3 text-center">{open ? '⊟' : '⊞'}</span><span>{open ? '📂' : '📁'}</span>
+                <span className={`font-semibold ${f.id === '__none__' ? 'text-gray-400' : 'text-gray-800'}`}>{f.name}</span>
+                <span className="text-[10px] text-gray-400">{list.filter(l => !l.closed).length}{list.some(l => l.closed) ? ` · 사용중지 ${list.filter(l => l.closed).length}` : ''}</span>
+              </div>
+              {open && list.map(({ group, zone, closed }) => {
+                const st = zoneStats(zone);
+                const name = closed ? zone.name : (getZoneValue(zone, 'name') || group.name);
+                const start = closed ? zone.schedule_start : getZoneValue(zone, 'schedule_start');
+                const selRow = !closed && treeSelKey === group.key;
+                const editing = !closed && editingGroupKey === group.key;
+                return (
+                  <div key={`${closed ? 'c' : 'o'}${zone.id}`}
+                    draggable={!closed && !editing}
+                    onDragStart={e => { e.dataTransfer.setData('treeGroupKey', group.key); e.dataTransfer.effectAllowed = 'move'; }}
+                    onClick={() => { if (closed) return; setTreeSelKey(group.key); setFolderFilter(null); setModalSelectedIdx(modalGroups.findIndex(g => g.key === group.key)); }}
+                    onContextMenu={e => { if (closed) return; e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, groupIdx: modalGroups.findIndex(g => g.key === group.key) }); }}
+                    className={`flex items-center border-b border-gray-50 ${closed ? 'text-gray-400' : selRow ? 'bg-blue-600 text-white' : 'text-gray-800 hover:bg-blue-50 cursor-pointer'}`} style={{ height: 24 }}>
+                    <div className="flex-1 min-w-0 flex items-center gap-1.5" style={{ paddingLeft: 44 }}>
+                      <span className={`shrink-0 w-3 border-t border-dotted ${selRow ? 'border-blue-200' : 'border-gray-400'}`} />
+                      <span className="shrink-0">📄</span>
+                      {editing ? (
+                        <input autoFocus value={editingGroupName} onChange={e => setEditingGroupName(e.target.value)} onClick={e => e.stopPropagation()}
+                          onKeyDown={e => { if (e.key === 'Enter') renameGroup(group.key, editingGroupName); if (e.key === 'Escape') setEditingGroupKey(null); }}
+                          onBlur={() => renameGroup(group.key, editingGroupName)}
+                          className="flex-1 min-w-0 text-xs border border-blue-400 rounded px-1 py-0.5 text-gray-800 bg-white focus:outline-none" />
+                      ) : (
+                        <span className="truncate" title={closed ? '마감(사용중지)된 구역 — 마감 기록 탭에서 되살릴 수 있습니다' : '더블클릭: 이름 수정 · 끌어서 다른 폴더로 · 우클릭: 그룹 배정'}
+                          onDoubleClick={e => { if (closed) return; e.stopPropagation(); setEditingGroupKey(group.key); setEditingGroupName(group.name); }}>{name}</span>
+                      )}
+                      {closed && <span className="shrink-0 text-[9px] px-1 rounded bg-gray-200 text-gray-500">사용중지</span>}
+                    </div>
+                    <div className={`w-[46%] shrink-0 px-3 h-full flex items-center gap-2 border-l truncate ${selRow ? 'border-blue-400' : 'border-gray-100'}`}>
+                      <span className={`shrink-0 text-[10px] font-semibold px-1 rounded ${selRow ? 'bg-blue-500 text-white' : closed ? 'bg-gray-100 text-gray-400' : 'bg-gray-100 text-gray-700'}`}>{zone.grade || '—'}</span>
+                      <span className="truncate tabular-nums">{start || '시작일 없음'}{st.endDate ? ` ~ ${fmtDate(st.endDate)}` : ''}</span>
+                      <span className={`ml-auto shrink-0 tabular-nums ${selRow ? 'text-blue-100' : 'text-gray-400'}`}>{closed ? `마감 ${zone.closed_at || ''}` : `${st.status || ''} ${st.total ? `${st.done}/${st.total}` : ''}`}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
   // 헤더 셀 렌더링 (드래그 순서 변경 + 너비 조절)
   // 모든 컬럼을 독립적으로 크기 고정(shrink-0)해, 한 컬럼을 조절할 때 다른(특히
   // 구역명처럼 남는 공간을 채우던) 컬럼이 함께 밀리며 반대쪽 구분선이 움직이는
@@ -1130,6 +1223,18 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
               >
                 <span>+</span><span>구역 추가</span>
               </button>
+              <div className="w-px h-5 bg-gray-200 mx-1" />
+              <div className="inline-flex rounded border border-gray-300 overflow-hidden text-xs font-medium">
+                {[['tree', '🌲 트리'], ['table', '☰ 표']].map(([k, l]) => (
+                  <button key={k} type="button" onClick={() => changeOgmView(k)}
+                    className={`px-2 py-1 ${ogmView === k ? 'bg-blue-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}`}>{l}</button>
+                ))}
+              </div>
+              {ogmView === 'tree' && (
+                <label className="flex items-center gap-1 text-xs text-gray-500 ml-1">
+                  <input type="checkbox" checked={treeHideClosed} onChange={e => setTreeHideClosed(e.target.checked)} />사용중지 숨기기
+                </label>
+              )}
               <div className="w-px h-5 bg-gray-200 mx-1" />
               <span className="text-xs text-gray-400">
                 {modalSelectedIdx !== null ? `${modalSelectedIdx + 1} / ${filteredGroups.length}` : `${filteredGroups.length}개`}
@@ -1238,7 +1343,8 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
               {/* 왼쪽: 구역 목록 */}
               <div className="flex flex-col flex-1 min-w-0">
                   {/* 목록 (헤더 포함 — sticky로 스크롤바 폭 자동 보정) */}
-                <div ref={listRef} className="flex-1 overflow-auto">
+                {ogmView === 'tree' && renderTree()}
+                <div ref={listRef} className={`flex-1 overflow-auto ${ogmView === 'tree' ? 'hidden' : ''}`}>
                 {/* sticky 컬럼 헤더 */}
                 <div className="sticky top-0 z-20 flex items-stretch bg-gray-100 border-b border-gray-300 text-xs font-semibold text-gray-600 select-none" style={{ height: 30 }}>
                   <div className="shrink-0 flex items-center justify-center text-center text-gray-300 border-r border-gray-200" style={{ width: HANDLE_W }}>≡</div>
