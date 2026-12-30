@@ -265,6 +265,27 @@ export function calcMeasurements(zone, holidayMap = {}, usedDates = null, balanc
   let lastBaseDate = null;
   let prevScheduled = null; // 직전 회차의 실제 배치일 (순서 유지용)
 
+  // 시작 회차보다 앞선 회차라도 완료해서 고정해 둔 날짜(done_pins)가 있으면 그 날에 그대로 보여 준다
+  // (예: 시작일을 바꾸며 '6회차부터'로 정해도, 이미 완료한 1~5회차는 측정했던 날에 남는다)
+  if (startNum > 1 && Object.keys(donePins).length) {
+    let acc2 = 0;
+    for (let p = 0; p < normSpec.length && acc2 < startNum - 1; p++) {
+      const ph = normSpec[p];
+      const ptype0 = unitToType(ph.unit);
+      const span0 = MONTHS_PER_UNIT[ph.unit] ? ph.interval * MONTHS_PER_UNIT[ph.unit] : 1;
+      for (let i = 0; i < ph.count && acc2 + i + 1 < startNum; i++) {
+        const n0 = acc2 + i + 1;
+        const pd = donePins[String(n0)] ? new Date(donePins[String(n0)] + 'T00:00:00') : null;
+        if (!pd || isNaN(pd)) continue;
+        if (closedAt && format(pd, 'yyyy-MM-dd') > closedAt) continue;
+        used.add(format(pd, 'yyyy-MM-dd'));
+        if (!prevScheduled || pd > prevScheduled) prevScheduled = pd;
+        measurements.push({ num: n0, date: pd, baseDate: pd, type: ptype0, spanMonths: span0, isFirst: false, isLast: n0 === total, shifted: false, auto: null, pinned: true });
+      }
+      acc2 += ph.count;
+    }
+  }
+
   for (let phaseIdx = startPhaseIdx; phaseIdx < normSpec.length; phaseIdx++) {
     const phase = normSpec[phaseIdx];
     const ptype = unitToType(phase.unit);

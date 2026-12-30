@@ -1145,8 +1145,8 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
     // 이미 완료한 것으로 보고 이후 배치분 중 오늘까지 지난 것을 더한다.
     // 예) 시작회차 5, 총 10회 → 시작 시점 5/10로 기록.
     const startNum = Math.max(1, parseInt(z.start_num) || 1);
-    const total = totalCount(z) || (ms.length + startNum - 1);
-    const done = (startNum - 1) + ms.filter(m => m.date <= todayMid).length;
+    const total = totalCount(z) || (ms.filter(m => m.num >= startNum).length + startNum - 1);
+    const done = (startNum - 1) + ms.filter(m => m.num >= startNum && m.date <= todayMid).length;
     let endDate = null;
     try { endDate = calcEndDate(z, statHolidayMap); } catch { /* ignore */ }
     const startDate = new Date(z.schedule_start + 'T00:00:00');
