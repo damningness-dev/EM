@@ -2145,7 +2145,8 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
         const buildParts = () => rows.map(r => ({ part: r.part, assignee: whoOf(r), minutes: Number(compMinutes[r.part]) || null }));
         const finish = () => { setCompletionPrompt(null); silentSyncUpload(); };
         const complete = async () => {
-          if (rows.some(r => !(Number(compMinutes[r.part]) > 0))) { setCompError('소요시간(분)을 입력하세요.'); return; }
+          // 소요시간은 통계용이라 비워 둬도 완료 처리한다(적은 값이 이상할 때만 막음)
+          if (rows.some(r => compMinutes[r.part] !== undefined && compMinutes[r.part] !== '' && !(Number(compMinutes[r.part]) > 0))) { setCompError('소요시간은 1분 이상으로 적거나 비워 두세요.'); return; }
           const parts = buildParts();
           await setCompletion(zoneId, num, parts);
           setCompletions(prev => new Set([...prev, base]));
@@ -2184,7 +2185,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
                     </div>
                     <div className="w-28 shrink-0">
                       <label className="block text-xs font-medium text-gray-500 mb-1">소요시간(분)</label>
-                      <input type="number" min="1" max="1440" step="1" inputMode="numeric" value={compMinutes[r.part] ?? ''} placeholder="예: 30"
+                      <input type="number" min="1" max="1440" step="1" inputMode="numeric" value={compMinutes[r.part] ?? ''} placeholder="선택 (예: 30)"
                         onChange={e => { setCompMinutes(m => ({ ...m, [r.part]: e.target.value })); setCompError(''); }}
                         onKeyDown={e => { if (e.key === 'Enter' && !isCompleted) complete(); }}
                         className="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-sm text-right focus:outline-none focus:ring-1 focus:ring-blue-500" />
