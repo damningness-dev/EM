@@ -1,4 +1,4 @@
-import { calcMeasurements, buildHolidayMap, zoneScheduleKey } from './schedule';
+import { buildHolidayMap, zoneScheduleKey, remapDoneForReschedule } from './schedule';
 const api = window.electronAPI;
 
 // ─── 교정 ─────────────────────────────────────────────────────────────────────
@@ -99,7 +99,6 @@ export async function setZonesAutoShift(entries) {
 }
 // 구역 저장 전에, 날짜 계산에 쓰이는 값(시작일·시작 회차·등급·요일 규칙·수동 이동 등)이 바뀌면
 // 이미 완료한 회차의 날짜를 지금(저장 전) 날짜로 고정한다(done_pins) — 시작일을 바꿔도 완료한 일정은 움직이지 않게.
-const toYmd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 let pinCtx = null, pinCtxAt = 0;
 async function loadPinContext() {
   // 일정 저장하기처럼 여러 구역을 한꺼번에 저장할 때는 같은 기준(저장 전 상태)을 함께 쓴다
@@ -116,22 +115,36 @@ async function loadPinContext() {
   });
   return pinCtx;
 }
-async function withDonePins(zone) {
-  if (!zone?.id) return zone;
-  // 예전 일정으로 되돌릴 때는 고정하지 않는다(_restoreSchedule) — 그 일정 그대로 다시 계산되게
-  if (zone._restoreSchedule) { const { _restoreSchedule, ...rest } = zone; return rest; } // eslint-disable-line no-unused-vars
+// 저장할 구역 준비 — 반환: { zone, remap: { zoneId, map } | null }
+//  _restoreSchedule: 예전 일정으로 되돌리기(고정 해제), _setPins: 고정 날짜를 직접 지정(완료 일정 되돌리기)
+//  일정 값이 그대로면 고정 날짜는 저장된 값을 유지(예전에 불러 둔 화면이 덮어쓰지 않게),
+//  바뀌었으면 완료한 측정을 날짜 기준으로 새 회차에 다시 맞추고(remapDoneForReschedule) 완료 기록 번호도 옮긴다.
+async function prepareZoneSave(zone) {
+  if (!zone?.id) return { zone, remap: null };
+  if (zone._restoreSchedule) { const { _restoreSchedule, ...rest } = zone; return { zone: rest, remap: null }; } // eslint-disable-line no-unused-vars
+  if (zone._setPins) { const { _setPins, ...rest } = zone; return { zone: rest, remap: null }; } // eslint-disable-line no-unused-vars
   const ctx = await loadPinContext();
   const prev = ctx.zones.find(z => String(z.id) === String(zone.id));
-  if (!prev?.schedule_start || zoneScheduleKey(prev) === zoneScheduleKey(zone)) return zone;
-  const pins = {};
-  calcMeasurements(prev, ctx.avoid).forEach(m => { if (ctx.done.has(`${zone.id}_${m.num}`)) pins[m.num] = toYmd(m.date); });
-  if (!Object.keys(pins).length && !prev.done_pins) return zone;
-  return { ...zone, done_pins: { ...(prev.done_pins || {}), ...pins, ...(zone.done_pins || {}) } };
+  if (!prev?.schedule_start) return { zone, remap: null };
+  if (zoneScheduleKey(prev) === zoneScheduleKey(zone)) {
+    const z = { ...zone };
+    if (prev.done_pins) z.done_pins = prev.done_pins; else delete z.done_pins;
+    return { zone: z, remap: null };
+  }
+  const doneNums = new Set([...ctx.done].filter(k => k.startsWith(`${zone.id}_`)).map(k => Number(k.slice(String(zone.id).length + 1))));
+  if (!doneNums.size) return { zone: { ...zone, done_pins: null }, remap: null };
+  const { pins, map, zone: adj } = remapDoneForReschedule(prev, zone, doneNums, ctx.avoid);
+  const moved = Object.fromEntries(Object.entries(map).filter(([o, n]) => Number(o) !== Number(n)));
+  // adj: 완료 기록이 새 첫 측정보다 앞에 있어 시작 회차를 뒤로 미룬 경우가 반영된 구역
+  return { zone: { ...zone, start_num: adj.start_num ?? zone.start_num, done_pins: Object.keys(pins).length ? pins : null }, remap: Object.keys(moved).length ? { zoneId: zone.id, map: moved } : null };
 }
 export async function upsertZone(zone) {
-  let z = zone;
-  try { z = await withDonePins(zone); } catch { /* 고정 계산에 실패해도 저장은 한다 */ }
-  return api.invoke('zones:upsert', z);
+  let z, remap = null;
+  try { ({ zone: z, remap } = await prepareZoneSave(zone)); } catch { z = zone; /* 계산에 실패해도 저장은 한다 */ }
+  if (z && (z._restoreSchedule || z._setPins)) { z = { ...z }; delete z._restoreSchedule; delete z._setPins; }
+  const res = await api.invoke('zones:upsert', z);
+  if (remap) { pinCtx = null; await api.invoke('completions:remap', remap).catch(() => {}); }
+  return res;
 }
 // 예전 공유 기록(Gist 수정 기록)에서 구역들의 지난 모습 — 완료 일정 되돌리기용
 export async function fetchZoneScheduleHistory(ids, sinceIso) {

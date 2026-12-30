@@ -272,7 +272,7 @@ export default function OrderGroupManager({ zones, groups, holidayDefs = [], onC
     setDoneFix(p => ({ ...p, saving: true }));
     try {
       const saved = [];
-      for (const { zone, pins } of byZone.values()) saved.push(await upsertZone({ ...zone, done_pins: { ...(zone.done_pins || {}), ...pins } }));
+      for (const { zone, pins } of byZone.values()) saved.push(await upsertZone({ ...zone, _setPins: true, done_pins: { ...(zone.done_pins || {}), ...pins } }));
       const upd = (g) => ({ ...g, zones: g.zones.map(z => { const sv = saved.find(x => x && String(x.id) === String(z.id)); return sv ? { ...z, done_pins: sv.done_pins } : z; }) });
       setModalGroups(prev => prev.map(upd));
       setClosedGroups(prev => prev.map(upd));

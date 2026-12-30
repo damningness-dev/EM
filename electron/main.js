@@ -3280,8 +3280,9 @@ function registerHandlers() {
           zone = { ...zone, closed_at: prev.closed_at, closed_note: prev.closed_note, closed_on: prev.closed_on };
         }
         if (zone.closed_at === null) { zone = { ...zone }; delete zone.closed_at; delete zone.closed_note; delete zone.closed_on; }
-        // 완료 회차 고정 날짜(done_pins)는 쌓기만 한다 — 고정 전에 불러 둔 화면이 저장해도 사라지지 않게. null을 보내면 지운다.
-        if (prev?.done_pins && zone.done_pins !== null) zone = { ...zone, done_pins: { ...prev.done_pins, ...(zone.done_pins || {}) } };
+        // 완료 회차 고정 날짜(done_pins): 보낸 쪽에 없으면 저장된 값을 유지, null이면 지움, 있으면 그 값으로 바꾼다
+        // (화면 쪽 upsertZone이 저장된 값을 기준으로 다시 계산해 보낸다)
+        if (prev?.done_pins && !Object.prototype.hasOwnProperty.call(zone, 'done_pins')) zone = { ...zone, done_pins: prev.done_pins };
         if (zone.done_pins === null) { zone = { ...zone }; delete zone.done_pins; }
         data.zones[idx] = zone;
       } else data.zones.push(zone);
@@ -3595,6 +3596,31 @@ function registerHandlers() {
     saveData(data);
     return { ok: true };
   });
+  // 시작일 등을 바꿔 완료한 측정이 다른 회차 번호를 받았을 때 완료 기록·담당자 배정 번호를 함께 옮긴다. map: { 예전회차: 새회차 }
+  ipcMain.handle('completions:remap', (_e, { zoneId, map } = {}) => {
+    if (zoneId == null || !map || !Object.keys(map).length) return { ok: true, count: 0 };
+    const data = loadData();
+    const zid = String(zoneId);
+    // 옮길 완료 기록 — 옮겨 갈 번호에 옮기지 않는 다른 완료 기록이 이미 있으면 그 하나는 옮기지 않는다(기록이 사라지지 않게)
+    const mine = (data.completions || []).filter(c => String(c.zoneId) === zid);
+    const staying = new Set(mine.filter(c => map[c.num] == null).map(c => Number(c.num)));
+    const moving = mine.filter(c => map[c.num] != null && !staying.has(Number(map[c.num])));
+    const moved = moving.map(c => ({ ...c, num: Number(map[c.num]) }));
+    data.completions = (data.completions || []).filter(c => !moving.includes(c)).concat(moved);
+    if (data.scheduleAssignees) {
+      const next = {}, moves = [];
+      Object.entries(data.scheduleAssignees).forEach(([k, v]) => {
+        const m = k.match(/^(.+)_(\d+)(:.*)?$/);
+        if (m && m[1] === zid && map[m[2]] != null) moves.push([`${zid}_${map[m[2]]}${m[3] || ''}`, v]);
+        else next[k] = v;
+      });
+      moves.forEach(([k, v]) => { next[k] = v; });
+      data.scheduleAssignees = next;
+    }
+    saveData(data);
+    return { ok: true, count: moved.length };
+  });
+
   ipcMain.handle('completions:delete', (_e, zoneId, num) => {
     const key = `${zoneId}_${num}`;
     const data = loadData();

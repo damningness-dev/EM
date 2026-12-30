@@ -5,7 +5,7 @@ import { boardTasksOn, workerDot } from '../lib/boardRotation';
 import { mergeScheduleConfig, buildZoneOrderRank, buildScheduleByDate, buildMonitorRows, isWaterZone, collectNewAutoShift, applyAutoShift } from '../lib/monitoringDay';
 import { publishTeamRecords, fetchTeamRecords, adminSetTeamRecord, fetchTeams, setCurrentMemberOnMain, syncAfterChange } from '../lib/api';
 import { parseISO, differenceInDays, format } from 'date-fns';
-import { calcEndDate, totalCount, zoneSpec, getDragBounds, NEXT_GRADE, GRADE_PRIORITY, NTH_LABEL, DOW_LABEL, buildHolidayMap, computeCascadeSchedules, optimizeMonthSchedule, setScheduleConfig, DEFAULT_SCHEDULE_SPECS, MAJOR_CATS, getMajorCat, isCombinedCat } from '../lib/schedule';
+import { calcEndDate, totalCount, zoneSpec, getDragBounds, remapDoneForReschedule, NEXT_GRADE, GRADE_PRIORITY, NTH_LABEL, DOW_LABEL, buildHolidayMap, computeCascadeSchedules, optimizeMonthSchedule, setScheduleConfig, DEFAULT_SCHEDULE_SPECS, MAJOR_CATS, getMajorCat, isCombinedCat } from '../lib/schedule';
 import { GRADE_COLORS, CATEGORY_SECTION } from '../data/initialData';
 import { effectiveCalib } from '../utils/calibUtils';
 import OrderGroupManager from './OrderGroupManager';
@@ -922,18 +922,23 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
     return () => window.removeEventListener('keydown', onKey);
   }, [zoneMenu]);
   const DOW_KR_FULL = ['일', '월', '화', '수', '목', '금', '토'];
-  // 완료한 회차를 지금 보이는 날짜로 고정(done_pins) — 시작일·요일 규칙을 바꿔도 이미 측정한 일정은 움직이지 않게
-  function withDonePinsDraft(zone) {
-    const pins = { ...(zone.done_pins || {}) };
-    let added = false;
-    Object.entries(scheduleByDate).forEach(([ds, arr]) => arr.forEach(ev => {
-      if (String(ev.zone.id) !== String(zone.id) || !completions.has(`${zone.id}_${ev.measurement.num}`) || pins[ev.measurement.num]) return;
-      pins[ev.measurement.num] = ds; added = true;
-    }));
-    return added ? { ...zone, done_pins: pins } : zone;
+  // 시작일·요일 규칙 등을 바꿀 때 완료한 측정은 그 날에 그대로 두고, 새 일정에서 그 날짜가 속한 주기의 회차 번호를 받게 한다
+  // (같은 주기에 완료 일정과 새 일정이 겹치지 않게). 화면의 완료 표시 번호도 함께 옮긴다(초안 — 저장 시 같은 계산으로 실제 기록을 옮김).
+  function applyDoneRemapDraft(prevZ, nextZ) {
+    const pre = `${prevZ.id}_`;
+    const done = new Set([...completions].filter(k => k.startsWith(pre)).map(k => Number(k.slice(pre.length))));
+    if (!done.size) { const o = { ...nextZ }; delete o.done_pins; return o; }
+    const { pins, map, zone: adj } = remapDoneForReschedule(prevZ, nextZ, done, scheduleAvoid);
+    const moved = Object.entries(map).filter(([o, n]) => Number(o) !== Number(n));
+    if (moved.length) setCompletions(prev => { const st = new Set(prev); moved.forEach(([o]) => st.delete(`${pre}${o}`)); moved.forEach(([, n]) => st.add(`${pre}${n}`)); return st; });
+    const out = { ...nextZ, start_num: adj.start_num ?? nextZ.start_num };
+    if (out.start_num == null) delete out.start_num;
+    if (Object.keys(pins).length) out.done_pins = pins; else delete out.done_pins;
+    return out;
   }
   function editZoneDraft(zoneId, fn, msg) {
-    setZones(prev => prev.map(z => (z.id === zoneId ? fn(withDonePinsDraft(z)) : z)));
+    const cur = zones.find(z => z.id === zoneId);
+    if (cur) { const next = applyDoneRemapDraft(cur, fn(cur)); setZones(prev => prev.map(z => (z.id === zoneId ? next : z))); }
     logChange(msg);
     showSuccess(`${msg} — "일정 저장하기"를 눌러야 반영됩니다.`);
     setZoneMenu(null);
@@ -1607,7 +1612,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
     // 회피되는 등급도 요청한 날짜(주말 포함)에 그대로 고정되도록 한다.
     // (override가 없으면 자동 배치 로직이 평일로 다시 보정해버려 주말 지정이 무시됨)
     if (dragData.isFirst) {
-      const updated = { ...withDonePinsDraft(zone), schedule_start: dateStr, schedule_overrides: { [String(dragData.num)]: dateStr } };
+      const updated = applyDoneRemapDraft(zone, { ...zone, schedule_start: dateStr, schedule_overrides: { [String(dragData.num)]: dateStr } });
       logMoveChange(`start:${zone.id}`, `시작일 변경: ${zone.name}[${zone.grade}]`, zone.schedule_start || '?', dateStr, ' (이후 일정 재배치)');
 
       // 같은 구역(이름+분류)의 뒤 단계(P2/P3/유지관리)도 새 시작일 기준으로 연쇄 재계산해
@@ -1882,6 +1887,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
 
   // 되돌리기 — 마지막 저장 시점 상태로 전체 복원 (측정일 이동/시작일 변경/일정비우기/임시일정/최적화 초안 전체 취소)
   function handleRevertDraft() {
+    fetchCompletions().then(comps => setCompletions(new Set((comps || []).map(c => `${c.zoneId}_${c.num}`)))).catch(() => {}); // 초안에서 옮긴 완료 표시도 되돌림
     if (!requireAdmin()) return;
     const snap = savedSnapshotRef.current;
     if (!snap) return;
@@ -1904,6 +1910,7 @@ const CalendarView = forwardRef(function CalendarView({ year: initYear, onYearCh
       const snapZonesById = new Map(snap.zones.map(z => [z.id, z]));
       const changedZones = zones.filter(z => snapZonesById.get(z.id) !== z);
       const savedZones = await Promise.all(changedZones.map(z => upsertZone(z)));
+      fetchCompletions().then(comps => setCompletions(new Set((comps || []).map(c => `${c.zoneId}_${c.num}`)))).catch(() => {}); // 시작일 변경으로 옮겨진 완료 기록 반영
       // 저장하면서 완료한 회차가 고정(done_pins)됐으면 화면에도 바로 반영 — 시작일을 바꿔도 완료한 일정이 제자리에 보이게
       const pinById = new Map(savedZones.filter(x => x && x.done_pins).map(x => [String(x.id), x.done_pins]));
       const zonesAfterSave = pinById.size ? zones.map(z => (pinById.has(String(z.id)) ? { ...z, done_pins: pinById.get(String(z.id)) } : z)) : zones;

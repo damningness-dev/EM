@@ -222,6 +222,63 @@ export function zoneAutoSig(zone) {
     JSON.stringify(zone.monthly_weekday_rule || null), JSON.stringify(zone.monthly_day_rule || null), JSON.stringify(zone.custom_spec || null)].join('|');
 }
 
+// 시작일·시작 회차·규칙 등을 바꿀 때 완료한 측정을 '날짜' 기준으로 새 회차에 다시 맞춘다.
+//  - 완료한 측정은 그 날에 그대로 두고(done_pins), 새 일정에서 그 날짜가 속한 주기 창(같은 주/달/분기…)의 회차 번호를 받는다
+//    → 같은 주기 안에 완료 일정과 새 일정이 겹쳐 나오지 않는다.
+//  - 새 일정의 어느 주기에도 들지 않는 완료(새 시작일보다 앞 등)는 새 첫 회차 앞 번호를 날짜순으로 받는다.
+// 돌려주는 값: { pins: { 새회차: 'yyyy-MM-dd' }, map: { 예전회차: 새회차 } }
+export function remapDoneForReschedule(prevZone, nextZone, doneNums, holidayMap = {}) {
+  const ymd = (d) => format(d, 'yyyy-MM-dd');
+  let prevMs;
+  try { prevMs = calcMeasurements(prevZone, holidayMap); } catch { return { pins: {}, map: {}, zone: nextZone }; }
+  const inPrev = new Set(prevMs.map(m => m.num));
+  const done = prevMs.filter(m => doneNums.has(m.num)).map(m => ({ old: m.num, date: m.date })).sort((a, b) => a.date - b.date);
+  if (!done.length) return { pins: {}, map: {}, zone: nextZone };
+  // 지금 일정에 보이지 않는 완료 기록(예전 시작 회차 앞 등)의 번호는 건드리지도, 다른 완료가 차지하지도 않게 비워 둔다
+  const reserved = new Set([...doneNums].filter(n => !inPrev.has(n)));
+  let zone = { ...nextZone }; delete zone.done_pins;
+  const total = (() => { try { return totalCount(zone); } catch { return 0; } })();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let nextMs = [];
+    try { nextMs = calcMeasurements(zone, holidayMap); } catch { /* ignore */ }
+    const taken = new Set(reserved), pins = {}, map = {}, rest = [];
+    // ① 새 일정에서 그 날짜가 속한 주기 창(같은 주/달/분기…)의 회차 — 가장 가까운 것
+    for (const d of done) {
+      let best = null, bestDist = Infinity;
+      for (const m of nextMs) {
+        if (taken.has(m.num)) continue;
+        const b = getDragBounds(m, holidayMap);
+        if (d.date < b.min || d.date > b.max) continue;
+        const dist = Math.abs(d.date - m.date);
+        if (dist < bestDist) { best = m; bestDist = dist; }
+      }
+      if (best) { taken.add(best.num); pins[best.num] = ymd(d.date); map[d.old] = best.num; } else rest.push(d);
+    }
+    // ② 새 첫 측정보다 앞선 완료 → 첫 회차 앞 번호(날짜순). 번호가 모자라면 시작 회차를 그만큼 뒤로 미뤄 다시 계산
+    const firstNum = nextMs.length ? nextMs[0].num : (parseInt(zone.start_num) || 1);
+    const firstDate = nextMs.length ? nextMs[0].date : null;
+    const before = rest.filter(d => firstDate && d.date < firstDate);
+    const freeBelow = Array.from({ length: Math.max(0, firstNum - 1) }, (_, i) => i + 1).filter(n => !taken.has(n));
+    if (before.length > freeBelow.length && attempt === 0) {
+      const sn = Math.min(Math.max(1, total || 999), (parseInt(zone.start_num) || 1) + (before.length - freeBelow.length));
+      zone = { ...zone, start_num: sn };
+      continue;
+    }
+    const sortedBefore = [...before].sort((a, b) => b.date - a.date); // 최근 것부터 첫 회차 바로 앞 번호
+    const desc = [...freeBelow].sort((a, b) => b - a);
+    sortedBefore.forEach((d, i) => { const n = desc[i]; if (n) { taken.add(n); pins[n] = ymd(d.date); map[d.old] = n; } });
+    // ③ 나머지 → 날짜가 가장 가까운 남은 회차, 그것도 없으면 원래 번호(비어 있을 때)
+    rest.filter(d => !(d.old in map)).forEach(d => {
+      let best = null, bestDist = Infinity;
+      for (const m of nextMs) { if (taken.has(m.num)) continue; const dist = Math.abs(d.date - m.date); if (dist < bestDist) { best = m; bestDist = dist; } }
+      const n = best ? best.num : (!taken.has(d.old) ? d.old : null);
+      if (n != null) { taken.add(n); pins[n] = ymd(d.date); map[d.old] = n; }
+    });
+    return { pins, map, zone };
+  }
+  return { pins: {}, map: {}, zone };
+}
+
 // 날짜 계산에 쓰이는 값이 바뀌었는지 비교하는 기준(완료 회차 고정 판단용)
 export function zoneScheduleKey(zone) {
   return [zoneAutoSig(zone), JSON.stringify(zone.schedule_overrides || {}), zone.closed_at || ''].join('#');
